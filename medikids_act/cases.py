@@ -73,13 +73,17 @@ def transfers(age: np.ndarray, coverage: np.ndarray) -> np.ndarray:
 
     CHIP pregnancy coverage: standard pregnancy coverage covers the pregnant
     person; in the from-conception option the beneficiary is the unborn child.
-    The estimate assumes every such enrollee under 26 moves to Medicaid; the
-    code does not derive that move.
+    The engine carries both pathways on the pregnant person's record, so the
+    record moved is the pregnant person's and the age limit applies to the
+    pregnant person's age. The estimate assumes every such record under 26
+    moves to Medicaid; the code does not derive that move.
 
-    Basic Health Program: a person eligible to enroll in Medicaid is not an
-    eligible individual for the program (ACA 1331(e)(1)(A)), so enrollees
-    under 26 lose that eligibility once the new group starts. The estimate
-    assumes they all take up Medicaid.
+    Basic Health Program: an eligible individual must not be eligible for
+    Medicaid benefits that at a minimum consist of the essential health
+    benefits (ACA 1331(e)(1)(A)), nor for minimum essential coverage
+    (ACA 1331(e)(1)(C)). The new group is full-benefit Medicaid, so the
+    estimate assumes enrollees under 26 lose that eligibility once it starts,
+    and that they all take up Medicaid.
     """
     age = np.asarray(age)
     coverage = np.asarray(coverage)

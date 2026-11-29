@@ -722,9 +722,9 @@ def write_tables(out: Path) -> None:
     """Write every table, and the summary only when every saved check passed.
 
     The tables are written either way, for inspection. The summary, the text a
-    reader quotes, needs a checks.json with no failures that is newer than every
-    stage output; otherwise it is not written (an old one is removed) and the
-    stage exits with status 1.
+    reader quotes, needs a checks.json with no failures that is at least as new
+    as every stage output; otherwise it is not written (an old one is removed)
+    and the stage exits with status 1.
     """
     look, base = load(out, "lookback"), load(out, "baseline")
     runs = {c: load(out, f"case_{c}") for c in C.CASES if (out / f"case_{c}.npz").exists()}
