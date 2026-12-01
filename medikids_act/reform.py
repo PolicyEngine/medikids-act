@@ -243,8 +243,8 @@ def _current_law_share(person, period, parameters):
 # primary
 #     People under 26 who would not have been eligible under the State plan as
 #     in effect on 2025-01-01 draw 100 percent (new SSA 1905(ll)). Everyone
-#     else under 26 draws what current law gives them: the rate of their
-#     current group if they have one, otherwise the rate of the group they
+#     else under 26 draws the rate of their current group if they pass the
+#     match test, otherwise the rate of the group they
 #     would have been in under the 2025 rules (the expansion rate for the ACA
 #     adult group, the state's regular rate otherwise).
 # strict_v5
@@ -260,7 +260,7 @@ def _current_law_share(person, period, parameters):
 #     benchmark coverage does not count as full benefits, its members aged 19
 #     to 25 draw 100 percent. As implemented this is a mechanical rate
 #     override: it keys on the adult-group flag used below (current membership
-#     for a person matched today, the 2025 group otherwise) and does not test
+#     for a person who passes the match test, the 2025 group otherwise) and does not test
 #     whether the person had another full-benefit pathway under the 2025 rules.
 #     A person in the adult group today whose 2025 group gave full benefits
 #     (the Virginia parent fixture) gets 100 percent here although that reading
@@ -281,8 +281,9 @@ def _bill_share(person, period, parameters, reading="primary"):
     regular = _regular_fmap(person, period, parameters)
     expansion_fmap = parameters(period).gov.hhs.medicaid.cost_share.expansion_fmap
     inside_2025_plan = person("medikids_lookback_eligible", period)
-    # A person who passes the match test draws that group's rate. A person who
-    # fails it draws the rate of their 2025 group.
+    # Inside the 2025 plan (tested below): a person who passes the match test
+    # draws that group's rate; a person who fails it draws the rate of their
+    # 2025 group.
     matched_now = _matched_under_current_law(person, period)
     in_adult_group = where(
         matched_now,

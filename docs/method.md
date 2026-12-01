@@ -41,7 +41,7 @@ The **floor** case models five transitions. Only part of the first follows from 
    - how the employer-plan clause of (C) applies to someone who is also eligible for Medicaid;
    - whether section 1331(h), which gives terms the section shares with section 36B their section 36B meaning, carries the new credit rule into (C).
 
-   Moving every modeled Basic Health Program enrollee under 26 to Medicaid is also a take-up assumption: they could instead buy Marketplace coverage with a credit, or go uninsured.
+   Moving every modeled Basic Health Program enrollee under 26 to Medicaid is also a take-up assumption: they could instead buy Marketplace coverage, or go uninsured.
 3. **Adults aged 19 to 25 who failed the community engagement requirement regain Medicaid**, at the take-up the dataset records for them. The engine applies that requirement to its adult category whatever funds the coverage, so this group includes some people in state-funded coverage.
 4. **State-funded coverage of people under 26 draws the federal match**, with no change in enrollment.
 5. **Enrollees under 26 with a federal match today whom the 2025 plan did not cover draw 100 percent**, with no change in enrollment: for example, people a state has added since January 1, 2025 by raising an income limit.
@@ -59,7 +59,7 @@ What follows:
 - **Separate-CHIP children draw 100 percent when the lookback finds them outside the 2025 plan.** Under today's rules a separate-CHIP child is by definition not eligible for Medicaid (SSA 2110(b)(1)(C)), but the bill's test is eligibility for full benefits under the January 1, 2025 plan or waiver, so the 100 percent rate is a result of the lookback, not of current CHIP status.
 - **People in state-funded coverage draw 100 percent** unless they would have qualified under the 2025 title XIX rules: a state-only program is not the title XIX State plan.
 - **People a state added after January 1, 2025 draw 100 percent**, even though they are matched at the regular rate today.
-- **The rule, for every enrollee under 26.** The 2025-plan test comes first: a person outside the reconstructed 2025 plan draws 100 percent, even with a matched group today; the three groups above are examples. Inside it, a person who passes the model's match test (a Medicaid category, or California's former foster youth group, together with the federal immigration test) draws that group's rate. A person inside it who fails that test draws the rate of their 2025 group: 90 percent for the ACA adult group up to its income limit, the state's regular rate otherwise.
+- **The rule, for every enrollee under 26.** The 2025-plan test comes first: a person outside the reconstructed 2025 plan draws 100 percent; the three groups above are examples. Inside it, a person who passes the model's match test (a Medicaid category, or California's former foster youth group, together with the federal immigration test) draws that group's rate. A person inside it who fails that test draws the rate of their 2025 group: 90 percent for the ACA adult group up to its income limit, the state's regular rate otherwise.
 
 The bill leaves several points open. The estimate reports alternatives for three of them, leading with the first reading in each:
 
@@ -109,12 +109,12 @@ The engine has no uninsured variable, and the certified dataset records coverage
 
 So "uninsured" means uninsured at the interview and not enrolled in a public program in the model. It is measured on part of the sample and imputed at the measured rate on the rest.
 
-The estimate reports five groups: Medicaid or CHIP (modeled Medicaid, modeled CHIP, and people who report Medicaid or CHIP but whom the model does not enroll), employer, Marketplace, other (Basic Health Program and other coverage), and uninsured.
+The estimate reports five groups: Medicaid or CHIP (modeled Medicaid, modeled CHIP, and the "reports Medicaid or CHIP" class), employer, Marketplace, other (Basic Health Program and other coverage), and uninsured.
 
 Three features of this classification matter for reading the results:
 
 - **Modeled enrollment comes first, because costs follow it.** The model enrolls eligible people according to a take-up flag stored in the dataset, and modeled enrollment and reported coverage differ person by person. Some people who report being uninsured are enrolled in the model, and some who report Medicaid are not. The model's count of the uninsured is therefore lower than the survey's.
-- **Modeled separate CHIP is a residual.** The engine enrolls every child in the CHIP income band who has no disqualifying coverage, and one disqualifier is reporting Medicaid or CHIP at the interview. On records without the interview items that answer is missing, so the disqualifier never applies there, and modeled CHIP falls mostly on those records, including children who reported Medicaid for the prior year. The children the floor moves from CHIP are the ones the model enrolls, not necessarily the ones enrolled today.
+- **Modeled separate CHIP through the child pathway is a residual.** The engine enrolls every child it finds eligible through that pathway. One condition is having no disqualifying coverage, and reporting Medicaid or CHIP at the interview is disqualifying. On records without the interview items that answer is missing, so that disqualifier never applies there, and modeled CHIP falls mostly on those records, including children who reported Medicaid or CHIP for the prior year. The children the floor moves from CHIP are the ones the model enrolls, not necessarily the ones enrolled today.
 - **The Marketplace class takes whoever no earlier class took and either carries the engine's credit flag or reported Marketplace coverage at the interview.** The flag, `person_receives_aca`, marks a person eligible for the premium tax credit in a tax unit that takes up Marketplace coverage; the tax unit's assigned credit can still be zero. The flag places some people who reported no coverage at the interview in this class.
 - **Reported coverage is at the interview, or for a prior year; modeled enrollment is for the reporting year.**
 
@@ -125,7 +125,7 @@ Three features of this classification matter for reading the results:
 | `floor` | Only the modeled transitions above. |
 | `newborns` | The floor, plus every child under 1, each for a full year. |
 | `uninsured` | The floor, plus everyone under 26 who is uninsured. |
-| `uninsured_wide` | As `uninsured`, plus people under 26 who report Medicaid or CHIP but whom the model does not enroll. |
+| `uninsured_wide` | As `uninsured`, plus people under 26 in the "reports Medicaid or CHIP" class. |
 | `marketplace` | As `uninsured`, plus everyone under 26 in the Marketplace class. |
 | `employer_25` | As `marketplace`, plus people under 26 in the employer class who live in a randomly drawn quarter of all households. |
 | `employer_50` | As `marketplace`, with half of all households drawn. |
@@ -135,7 +135,7 @@ The chain `floor`, `uninsured`, `marketplace`, `employer_25`, `employer_50`, `ev
 
 No case short of `everyone` enrolls people in "reports Medicaid or CHIP" or "other coverage", apart from `uninsured_wide`, which adds the first, `newborns`, which adds every child under 1, and the few the floor's transitions reach. In `everyone` they appear as new enrollees at the full price.
 
-`uninsured_wide` exists because of the mismatch described above. People who report Medicaid or CHIP but are not enrolled in the model carry no cost in the model's accounting. Many of them reported it only for the prior calendar year, on records where the interview item was not asked, so whether they have any coverage in the reporting year is unknown. `uninsured_wide` extends enrollment to everyone in that group; the floor's rules already enroll a few of them in `uninsured`. The difference between the two cases is an enrollment sensitivity to that mismatch: the cost of enrolling the rest of the group at the full price. It is not a bracket on the cost of covering people without coverage, and not a measure of what their coverage costs today.
+`uninsured_wide` exists because of the mismatch described above. People in the "reports Medicaid or CHIP" class carry no cost in the model's accounting. Many of them reported it only for the prior calendar year, on records where the interview item was not asked, so whether they have any coverage in the reporting year is unknown. `uninsured_wide` extends enrollment to everyone under 26 in that class; the floor's rules already enroll a few of them in `uninsured`. The difference between the two cases is an enrollment sensitivity to that mismatch: the cost of enrolling the rest of the class at the full price. It is not a bracket on the cost of covering people without coverage, and not a measure of what their coverage costs today.
 
 The dataset stores a Medicaid take-up flag for every person. It was built for people eligible today, so the estimate does not use it for people eligible only through the new group: they enroll only if the case says so. People eligible through an existing group keep their stored flag, and a case can add them.
 
@@ -148,7 +148,7 @@ No case prices a child who is enrolled and keeps private coverage, with Medicaid
 
 ## Two prices for a Medicaid enrollee
 
-**The engine's allocation.** `medicaid_cost_if_enrolled` spreads each state's total Medicaid spending across enrollees in proportion to an index, `medicaid_slcsp_cost_index`. The index is the second-lowest-cost silver plan premium for a person aged 0 in the household's rating area (`slcsp_age_0`) times the person's age-curve multiplier (`slcsp_age_curve_multiplier`). Where the tax unit's family-tier share (`medicaid_slcsp_family_tier_person_share`) is positive, the index is that share instead: the age-0 premium times a family-tier multiplier (`medicaid_slcsp_family_tier_multiplier`), divided by the number of Medicaid enrollees in the tax unit. Where the result is not positive, the engine substitutes the state's weighted average of positive indexes (`medicaid_slcsp_cost_index_filled`). Two things make it high for a child or a young adult:
+**The engine's allocation.** `medicaid_cost_if_enrolled` spreads each state's total Medicaid spending across enrollees in proportion to an index, `medicaid_slcsp_cost_index`. The index is `slcsp_age_0`, the engine's second-lowest-cost silver plan premium parameter for the household's state and rating area, times the person's age-curve multiplier (`slcsp_age_curve_multiplier`). Where the tax unit's family-tier share (`medicaid_slcsp_family_tier_person_share`) is positive, the index is that share instead: `slcsp_age_0` times a family-tier multiplier (`medicaid_slcsp_family_tier_multiplier`), divided by the number of Medicaid enrollees in the tax unit. Where the result is not positive, the engine substitutes the state's weighted average of positive indexes (`medicaid_slcsp_cost_index_filled`). Two things make it high for a child or a young adult:
 
 - The total includes spending on aged and disabled enrollees and long-term care, and age rating gives a child a large fraction of an adult's index. A child therefore carries a share of costs that children do not incur.
 - The price per enrollee is the state's total divided by the enrollment the model produces. Where the model enrolls fewer people than the state's administrative count, every price is higher in proportion. The benchmark comparison shows the gap.
@@ -158,7 +158,7 @@ Two adjustments apply:
 - *Growth.* The engine holds its state totals flat after fiscal 2023. They are grown by the increase CMS projects in Medicaid spending per enrollee from calendar 2024 to 2029 (National Health Expenditure projections 2025-2034, Table 17). That series pools all enrollees. Its rise from 2024 to 2025, while enrollment fell after the pandemic unwinding, suggests a change in who is enrolled more than in the cost of a given person, so it may overstate growth in the cost of a child. The year from fiscal 2023 to calendar 2024 is not grown, which works the other way.
 - *Price base.* A person's price is their state's grown total, times their index, divided by the state's index-weighted enrollment in the lookback run (2025 rules) at the dataset's 2024 weights. The engine's default divides by baseline enrollment in the simulation year, which would raise every price when the 2027 community engagement requirement shrinks enrollment. Either way the price rests on the model's own enrollment, which is below administrative counts; the benchmark comparison shows the gap.
 
-Where the family-tier share is positive, the index is a share of a family premium, so a person's price moves when relatives enroll. The tables report that repricing of existing enrollees separately.
+Where the family-tier share is positive, a person's index can change when another member of the tax unit enrolls. The tables report that repricing of existing enrollees separately.
 
 **MACPAC group rates.** `medikids_group_rate` prices a person by age:
 
