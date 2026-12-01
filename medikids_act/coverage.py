@@ -74,7 +74,7 @@ ENGINE_INPUTS = (*MODELED, REPORTED_EMPLOYER, REPORTED_MARKETPLACE, REPORTED_MED
 # variable for them. Codes follow the Current Population Survey: 1 is yes.
 #   NOW_COV  any coverage at the interview (1 yes, 2 no); missing on records
 #            from the earlier survey years
-#   CAID     Medicaid or CHIP at any time in the prior calendar year
+#   CAID     the survey's "Medicaid coverage last year" item
 #   MCARE    Medicare, MIL military coverage, CHAMPVA: the same, prior year
 SURVEY_COLUMNS = ("NOW_COV", "CAID", "MCARE", "MIL", "CHAMPVA")
 SURVEY_INPUTS = (

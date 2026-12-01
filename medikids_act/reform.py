@@ -281,9 +281,6 @@ def _bill_share(person, period, parameters, reading="primary"):
     regular = _regular_fmap(person, period, parameters)
     expansion_fmap = parameters(period).gov.hhs.medicaid.cost_share.expansion_fmap
     inside_2025_plan = person("medikids_lookback_eligible", period)
-    # Inside the 2025 plan (tested below): a person who passes the match test
-    # draws that group's rate; a person who fails it draws the rate of their
-    # 2025 group.
     matched_now = _matched_under_current_law(person, period)
     in_adult_group = where(
         matched_now,
