@@ -150,7 +150,7 @@ No case prices a child who is enrolled and keeps private coverage, with Medicaid
 
 **The engine's allocation.** `medicaid_cost_if_enrolled` spreads each state's total Medicaid spending across enrollees in proportion to an index, `medicaid_slcsp_cost_index_filled`: the state's total, times the person's index, divided by the state's index-weighted enrollment (`medicaid_slcsp_state_denominator`). Version 2.2.2 builds the index in these steps:
 
-1. *Base premium.* `slcsp_age_0` is a household variable: the monthly second-lowest-cost silver plan premium for a person aged 0 in the household's state and rating area, read for the first month of the year. It is zero where the rating area is unknown.
+1. *Base premium.* `slcsp_age_0` is a household variable: the monthly second-lowest-cost silver plan premium in the household's state and rating area, read for the first month of the year. It is the premium at age 0, except in New York and Vermont, where it is the base adult premium. It is zero where the rating area is unknown.
 2. *Age-rated index.* The base premium times the person's age-curve multiplier (`slcsp_age_curve_multiplier`).
 3. *Family-tier share.* `medicaid_slcsp_family_tier_person_share` is the base premium times a family-tier multiplier (`medicaid_slcsp_family_tier_multiplier`), divided by the number of Medicaid enrollees in the tax unit. It can be positive only in New York and Vermont, the states with family-tier rating.
 4. *Index before fallbacks.* `medicaid_slcsp_cost_index` is the family-tier share where that is positive, and the age-rated index otherwise.
