@@ -148,7 +148,15 @@ No case prices a child who is enrolled and keeps private coverage, with Medicaid
 
 ## Two prices for a Medicaid enrollee
 
-**The engine's allocation.** `medicaid_cost_if_enrolled` spreads each state's total Medicaid spending across enrollees in proportion to an index, `medicaid_slcsp_cost_index`. The index is `slcsp_age_0`, the engine's second-lowest-cost silver plan premium parameter for the household's state and rating area, times the person's age-curve multiplier (`slcsp_age_curve_multiplier`). Where the tax unit's family-tier share (`medicaid_slcsp_family_tier_person_share`) is positive, the index is that share instead: `slcsp_age_0` times a family-tier multiplier (`medicaid_slcsp_family_tier_multiplier`), divided by the number of Medicaid enrollees in the tax unit. Where the result is not positive, the engine substitutes the state's weighted average of positive indexes (`medicaid_slcsp_cost_index_filled`). Two things make it high for a child or a young adult:
+**The engine's allocation.** `medicaid_cost_if_enrolled` spreads each state's total Medicaid spending across enrollees in proportion to an index, `medicaid_slcsp_cost_index_filled`: the state's total, times the person's index, divided by the state's index-weighted enrollment (`medicaid_slcsp_state_denominator`). Version 2.2.2 builds the index in these steps:
+
+1. *Base premium.* `slcsp_age_0` is a household variable: the monthly second-lowest-cost silver plan premium for a person aged 0 in the household's state and rating area, read for the first month of the year. It is zero where the rating area is unknown.
+2. *Age-rated index.* The base premium times the person's age-curve multiplier (`slcsp_age_curve_multiplier`).
+3. *Family-tier share.* `medicaid_slcsp_family_tier_person_share` is the base premium times a family-tier multiplier (`medicaid_slcsp_family_tier_multiplier`), divided by the number of Medicaid enrollees in the tax unit. It can be positive only in New York and Vermont, the states with family-tier rating.
+4. *Index before fallbacks.* `medicaid_slcsp_cost_index` is the family-tier share where that is positive, and the age-rated index otherwise.
+5. *Fallbacks.* `medicaid_slcsp_cost_index_filled` keeps that index where it is positive. Elsewhere it takes `medicaid_slcsp_state_average_cost_index`, the average of the positive indexes in the state, weighted by `person_weight` over everyone in the state, enrolled or not. Where nobody in the state with a positive weight has a positive index, that average is set to 1.
+
+Two things make this price high for a child or a young adult:
 
 - The total includes spending on aged and disabled enrollees and long-term care, and age rating gives a child a large fraction of an adult's index. A child therefore carries a share of costs that children do not incur.
 - The price per enrollee is the state's total divided by the enrollment the model produces. Where the model enrolls fewer people than the state's administrative count, every price is higher in proportion. The benchmark comparison shows the gap.
