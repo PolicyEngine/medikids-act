@@ -1,11 +1,34 @@
 """Exercise the dataset-only price index on two invented Texas households."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from medikids_act import pipeline
 from medikids_act.assumptions import YEAR
+
+
+def test_survey_join_reorders_people_and_rejects_duplicate_ids():
+    table = pd.DataFrame(
+        {
+            "person_id": [9, 4],
+            "NOW_COV": [1, 2],
+            "CAID": 2,
+            "MCARE": 2,
+            "MIL": 2,
+            "CHAMPVA": 2,
+        }
+    )
+    sim = SimpleNamespace(
+        dataset={2024: SimpleNamespace(person=table)},
+        populations={"person": SimpleNamespace(ids=np.array([4, 9]))},
+    )
+    assert pipeline.coverage_flags(sim)["uninsured_at_interview"].tolist() == [True, False]
+    table["person_id"] = [9, 9]
+    with pytest.raises(ValueError, match="one to one"):
+        pipeline.coverage_flags(sim)
 
 
 def test_new_enrollee_keeps_the_projected_baseline_index():

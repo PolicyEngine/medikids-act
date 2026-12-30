@@ -128,8 +128,11 @@ def lookback(sim):
 def coverage_flags(sim):
     """Join raw survey items to the projected population by the source person ID."""
     table = sim.dataset[2024].person.loc[:, ["person_id", *COV.SURVEY_COLUMNS]]
-    source = table.set_index("person_id", verify_integrity=True)
-    survey = source.loc[sim.populations["person"].ids]
+    source = table.set_index("person_id")
+    ids = sim.populations["person"].ids
+    if not source.index.is_unique or len(ids) != len(source) or len(np.unique(ids)) != len(ids):
+        raise ValueError("survey and projected person IDs must match one to one")
+    survey = source.loc[ids]
     return COV.survey_inputs(survey)
 
 
