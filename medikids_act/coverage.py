@@ -1,14 +1,10 @@
 """Current coverage of each person, as one of eight mutually exclusive classes.
 
-The engine has no "uninsured" variable, and the certified dataset records
-coverage unevenly. It pools three survey years. Employer and Marketplace
-coverage at the interview are on every record. Whether the person was
-uninsured at the interview, and whether they then had Medicaid, direct-purchase
-or military coverage, is recorded only on records from the latest survey year.
-The other records carry coverage during the prior calendar year instead, for
-Medicaid, Medicare and military coverage only.
+The engine has no "uninsured" variable. Where interview coverage is
+missing we use the prior calendar year's coverage reports and the measured
+uninsured share among comparable respondents.
 
-So the classes are built in two steps.
+The classes are built in two steps.
 
 1. Every record: modeled public enrollment first, because the cost accounting
    follows it, then reported employer coverage, then Marketplace coverage.
@@ -62,8 +58,7 @@ ENGINE_INPUTS = (*MODELED, REPORTED_EMPLOYER, REPORTED_MARKETPLACE, REPORTED_MED
 
 # Survey items read straight from the dataset's person table. The engine has no
 # variable for them. Codes follow the Current Population Survey: 1 is yes.
-#   NOW_COV  any coverage at the interview (1 yes, 2 no); missing on records
-#            from the earlier survey years
+#   NOW_COV  any coverage at the interview (1 yes, 2 no); may be missing
 #   CAID     the survey's "Medicaid coverage last year" item
 #   MCARE    Medicare, MIL military coverage, CHAMPVA: the same, prior year
 SURVEY_COLUMNS = ("NOW_COV", "CAID", "MCARE", "MIL", "CHAMPVA")

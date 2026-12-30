@@ -154,8 +154,7 @@ def test_match_rates_under_each_reading(
 
 
 def test_matched_enrollees_inside_the_2025_plan_keep_their_rate(current_law, bill_nobody):
-    # The bill moves nobody between existing groups, so the floor must not
-    # change the match of someone it does not touch.
+    # Current group membership still determines the match inside the plan.
     before = current_law.person("medicaid_federal_share")
     after = bill_nobody.person("medicaid_federal_share")
     for person in (

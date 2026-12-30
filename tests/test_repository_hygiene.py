@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Names the pipeline writes for a run: stage records, person-level arrays, tables and the summary.
+# Keep both current and legacy analysis outputs out of version control.
 RUN_OUTPUT_PATTERNS = (
     "medikids_inputs.csv",
     "medikids_run.json",

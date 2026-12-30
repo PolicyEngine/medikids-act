@@ -22,8 +22,7 @@ build-backend = "hatchling.build"
 packages = ["medikids_act"]
 
 [tool.pytest.ini_options]
-# Single-household and property tests. The national runs are not tests: they
-# run through medikids_act.pipeline, one at a time, and never in public CI.
+# Only synthetic households and property tests run in CI.
 testpaths = ["tests"]
 
 [tool.ruff]

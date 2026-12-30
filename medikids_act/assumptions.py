@@ -23,5 +23,5 @@ LOOKBACK_DATE = "2025-01-01"
 ADULT_GROUP_INCOME_LIMIT = 1.38
 
 # Seed for the household draw that imputes who is uninsured on records without
-# the survey's at-interview coverage items.
+# the survey's at-interview coverage items. Keep this seed fixed across reporting years.
 UNINSURED_SEED = 2029
