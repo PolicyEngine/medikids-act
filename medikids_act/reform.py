@@ -281,37 +281,6 @@ def _share_variable(name: str, reading: str) -> type:
     )
 
 
-def _federal_cost_variable(name: str, share: str) -> type:
-    """Federal part of engine Medicaid cost under an alternative match."""
-
-    def formula(person, period, parameters):
-        return person("medicaid_cost", period) * person(share, period)
-
-    return type(
-        name,
-        (Variable,),
-        {
-            "value_type": float,
-            "entity": Person,
-            "label": f"Federal part of Medicaid cost at {share}",
-            "unit": USD,
-            "definition_period": YEAR,
-            "defined_for": "medicaid_enrolled",
-            "formula": formula,
-        },
-    )
-
-
-def alternative_reading_variables() -> list[type]:
-    """Share and federal-cost variables for the readings other than the primary one."""
-    variables = []
-    for reading in READINGS[1:]:
-        share = f"medikids_federal_share_{reading}"
-        variables.append(_share_variable(share, reading))
-        variables.append(_federal_cost_variable(f"medikids_medicaid_federal_cost_{reading}", share))
-    return variables
-
-
 # --- Variables the bill replaces ---------------------------------------------
 
 
@@ -407,8 +376,8 @@ def medikids_reform() -> type[Reform]:
             for variable in _SHARED_VARIABLES:
                 self.update_variable(variable)
             self.update_variable(_share_variable("medicaid_federal_share", "primary"))
-            for variable in alternative_reading_variables():
-                self.update_variable(variable)
+            for reading in READINGS[1:]:
+                self.update_variable(_share_variable(f"medikids_federal_share_{reading}", reading))
             self.update_variable(is_medicaid_eligible)
             self.update_variable(medicaid_enrolled)
             self.modify_parameters(_apply_bill_parameters)
