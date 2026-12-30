@@ -1,6 +1,5 @@
 """National inputs for the MediKids Act estimate."""
 
-
 from __future__ import annotations
 
 import os

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from medikids_act import assumptions as A
-from tests.conftest import HOUSEHOLDS, Y
+from medikids_act.reform import READINGS
+from tests.conftest import Y
 from tests.helpers import (
     EXPANSION,
     FULL,
@@ -60,6 +60,7 @@ def test_community_engagement_exception_restores_the_adult_group(bill_nobody):
         bill_nobody.person("is_medicaid_ineligible_due_to_work_requirement")["ca_adult.adult"]
         is False
     )
+    assert bill_nobody.person("is_medicaid_ineligible_due_to_work_requirement")["ca_older.adult"]
     assert bill_nobody.person("medikids_existing_group_eligible")["ca_adult.adult"]
     assert bill_nobody.person("medicaid_enrolled")["ca_adult.adult"]
     assert bill_nobody.person("medicaid_federal_share")["ca_adult.adult"] == pytest.approx(0.9)
@@ -73,8 +74,8 @@ def test_existing_enrollees_keep_coverage_and_their_match(current_law, bill_nobo
 
 
 def test_state_funded_coverage_moves_to_the_full_federal_match(bill_nobody):
-    assert bill_nobody.person("medicaid_enrolled")["ny_undocumented.child"]
-    assert bill_nobody.person("medicaid_federal_share")["ny_undocumented.child"] == pytest.approx(
+    assert bill_nobody.person("medicaid_enrolled")["dc_undocumented.child"]
+    assert bill_nobody.person("medicaid_federal_share")["dc_undocumented.child"] == pytest.approx(
         1.0
     )
 
@@ -107,8 +108,10 @@ def test_enrolling_takes_a_child_out_of_the_marketplace(current_law, bill_everyo
         ("tx_marketplace.child", FULL, FULL, FULL, FULL),
         ("tx_undocumented.child", FULL, NONE, FULL, FULL),
         ("ny_undocumented.child", FULL, NONE, FULL, FULL),
+        ("dc_undocumented.child", FULL, NONE, FULL, FULL),
         # Inside the 2025 plan as a child: the state's regular match.
         ("ca_child.child", REGULAR, REGULAR, REGULAR, REGULAR),
+        ("ny_tps.child", REGULAR, REGULAR, REGULAR, REGULAR),
         ("va_parent.child", REGULAR, REGULAR, REGULAR, REGULAR),
         # In the adult group: the expansion match, or the open readings.
         ("ca_adult.adult", EXPANSION, EXPANSION, FULL, REGULAR),
@@ -184,27 +187,42 @@ def test_cost_of_people_enrolled_before_and_after_is_unchanged(current_law, bill
     )
 
 
-def test_group_rate_by_age(bill_everyone):
-    rate = bill_everyone.person("medikids_group_rate")
-    adult_rate = A.MACPAC_FY2023_PER_FYE["other_adult"] * A.group_rate_growth("other_adult")
-    for name, (_, members) in HOUSEHOLDS.items():
-        for person, age, _, _ in members:
-            value = rate[f"{name}.{person}"]
-            if age >= A.AGE_LIMIT:
-                assert value == 0
-            elif age >= A.CHILD_AGE_LIMIT:
-                assert value == pytest.approx(adult_rate, rel=1e-5)
-            else:
-                assert value > 0
-    # Texas's child rate is above California's in the engine's MACPAC parameters.
-    assert rate["tx_chip.child"] > rate["ca_child.child"]
+def test_rhode_island_postpartum_chip_continues_at_26_and_over(engine, bill_everyone):
+    adult = "ri_postpartum.adult"
+    assert engine.person("is_medicaid_eligible")[adult]
+    assert engine.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
+    assert not engine.person("medicaid_enrolled")[adult]
+    assert not bill_everyone.person("medicaid_enrolled")[adult]
 
 
-def test_group_rate_cost_only_for_enrollees(bill_nobody, bill_everyone):
-    assert bill_nobody.person("medikids_group_rate_cost")["tx_chip.child"] == 0
-    assert bill_everyone.person("medikids_group_rate_cost")["tx_chip.child"] == pytest.approx(
-        bill_everyone.person("medikids_group_rate")["tx_chip.child"]
+def test_new_enrollee_keeps_engine_price_with_employer_coverage(current_law, bill_everyone):
+    # Identical age, state and cost group. The household-mode relative index
+    # is one, so the only price difference here comes from secondary payment.
+    insured, uninsured_by_employer = "tx_esi.child", "tx_marketplace.child"
+    group = current_law.person("medicaid_cost_group")
+    assert group[insured] == group[uninsured_by_employer] == "CHILD"
+    assert current_law.person("has_esi")[insured]
+    assert not current_law.person("has_esi")[uninsured_by_employer]
+    assert not current_law.person("medicaid_enrolled")[insured]
+    price = current_law.person("medicaid_cost_if_enrolled")
+    assert price[insured] > 0
+    assert price[insured] == pytest.approx(0.22 * price[uninsured_by_employer])
+    assert bill_everyone.person("medicaid_cost")[insured] == pytest.approx(price[insured])
+
+
+@pytest.mark.parametrize("reading", READINGS)
+def test_share_bounds_and_full_match_outside_2025_plan(bill_everyone, reading):
+    variable = (
+        "medicaid_federal_share" if reading == "primary" else f"medikids_federal_share_{reading}"
     )
+    shares = bill_everyone.person(variable)
+    assert all(0 <= share <= 1 for share in shares.values())
+    inside = bill_everyone.person("medikids_lookback_eligible")
+    federal = bill_everyone.person("is_federal_medicaid_immigration_status_eligible")
+    for person in UNDER_26:
+        if not inside[person]:
+            barred = reading == "strict_v5" and not federal[person]
+            assert shares[person] == (0 if barred else 1)
 
 
 def test_bill_does_not_reach_other_years(bill_everyone):

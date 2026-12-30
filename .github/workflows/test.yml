@@ -13,6 +13,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run ruff check .
-      - run: uv run ruff format --check .
+      - run: uv run ruff format --diff .
       # Single-household and property tests only. National runs never run here.
-      - run: uv run pytest
+      - if: ${{ !cancelled() }}
+        run: uv run pytest --tb=short

@@ -1,11 +1,10 @@
 [project]
 name = "medikids-act"
 version = "0.1.0"
-description = "Draft first PolicyEngine estimate of the MediKids Act (S. 5037): Medicaid for everyone under 26"
+description = "PolicyEngine inputs for the MediKids Act (S. 5037) estimate"
 requires-python = "==3.13.*"
 dependencies = [
-    "policyengine[us]==6.20.3",
-    "pyyaml>=6",
+    "policyengine[us]==6.31.6",
 ]
 
 [dependency-groups]

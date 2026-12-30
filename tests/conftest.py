@@ -21,25 +21,43 @@ HOUSEHOLDS = {
     "tx_chip": (
         "TX",
         [
-            ("parent", 40, 60_000, "CITIZEN"),
+            ("parent", 40, 46_000, "CITIZEN"),
             ("child", 10, 0, "CITIZEN"),
             ("young", 22, 0, "CITIZEN"),
         ],
     ),
     # Child above the CHIP limit: a Marketplace family with a premium tax credit.
     "tx_marketplace": ("TX", [("parent", 40, 70_000, "CITIZEN"), ("child", 10, 0, "CITIZEN")]),
-    # ACA adult group member who fails the community engagement requirement.
-    "ca_adult": ("CA", [("adult", 23, 0, "CITIZEN")]),
+    # Two dependents on a parent's employer plan.
+    "tx_esi": (
+        "TX",
+        [
+            ("parent", 40, 100_000, "CITIZEN"),
+            ("child", 10, 0, "CITIZEN"),
+            ("infant", 0, 0, "CITIZEN"),
+        ],
+    ),
+    # ACA adult group members on either side of the community engagement exception.
+    "ca_adult": ("CA", [("adult", 25, 0, "CITIZEN")]),
+    "ca_older": ("CA", [("adult", 26, 0, "CITIZEN")]),
     # Undocumented child where the state does not cover undocumented people.
     "tx_undocumented": (
         "TX",
         [("parent", 40, 20_000, "UNDOCUMENTED"), ("child", 10, 0, "UNDOCUMENTED")],
     ),
-    # Undocumented child in state-funded coverage.
+    # New York routes an undocumented child through Child Health Plus.
     "ny_undocumented": (
         "NY",
         [("parent", 40, 20_000, "UNDOCUMENTED"), ("child", 10, 0, "UNDOCUMENTED")],
     ),
+    # State-funded Medicaid, and a child covered by the lawfully residing option.
+    "dc_undocumented": (
+        "DC",
+        [("parent", 40, 20_000, "UNDOCUMENTED"), ("child", 10, 0, "UNDOCUMENTED")],
+    ),
+    "ny_tps": ("NY", [("parent", 40, 20_000, "CITIZEN"), ("child", 10, 0, "TPS")]),
+    # Postpartum CHIP continuation displaces Medicaid take-up for this adult.
+    "ri_postpartum": ("RI", [("adult", 30, 70_000, "CITIZEN")]),
     # Child in a Medicaid child group today.
     "ca_child": ("CA", [("parent", 40, 20_000, "CITIZEN"), ("child", 5, 0, "CITIZEN")]),
     # Basic Health Program enrollee under 26.
@@ -59,7 +77,17 @@ HOUSEHOLDS = {
     # section 1115 waiver, which the engine files under its ADULT category.
     "wi_adult": ("WI", [("adult", 23, 9_000, "CITIZEN")]),
 }
-EXTRA_INPUTS = {"ca_foster.adult": {"was_in_foster_care": True}}
+EXTRA_INPUTS = {
+    "ca_foster.adult": {"was_in_foster_care": True},
+    "ri_postpartum.adult": {
+        "ri_pregnancy_coverage": "CHIP",
+        "ri_pregnancy_end_date": f"{Y - 1}-11-15",
+    },
+    "tx_esi.parent": {"own_children_in_household": 2, "has_esi": True},
+    "tx_esi.child": {"has_esi": True},
+    "tx_esi.infant": {"has_esi": True},
+    "va_parent.parent": {"own_children_in_household": 1},
+}
 
 
 # Every household appears twice in one situation. The second copy is the one in
@@ -75,16 +103,18 @@ def build_situation() -> tuple[dict, list[str]]:
     copies += [(name + ENROLLING_COPY, spec) for name, spec in HOUSEHOLDS.items()]
     for name, (state, members) in copies:
         ids = []
+        household = name.removesuffix(ENROLLING_COPY)
         for person, age, income, status in members:
             pid = f"{name}.{person}"
             people[pid] = {
+                "person_id": {Y: len(order) + 1},
                 "age": {Y: age},
                 "employment_income": {Y: income},
                 "immigration_status_str": {Y: status},
             }
-            for variable, value in EXTRA_INPUTS.get(
-                f"{name.replace(ENROLLING_COPY, '')}.{person}", {}
-            ).items():
+            if household == "tx_esi" and person != "parent":
+                people[pid]["parent_1_id"] = {Y: people[f"{name}.parent"]["person_id"][Y]}
+            for variable, value in EXTRA_INPUTS.get(f"{household}.{person}", {}).items():
                 people[pid][variable] = {Y: value}
             ids.append(pid)
             order.append(pid)
@@ -194,7 +224,7 @@ def _bill(situation, lookback_inputs):
         ENROLLING_COPY in person and sit["people"][person]["age"][Y] < A.AGE_LIMIT
         for person in order
     ]
-    sim.set_input("medikids_case_enrolls", Y, np.array(enrolls))
+    sim.set_input("medikids_enrolls", Y, np.array(enrolls))
     yield sim, order
     gc.collect()
 

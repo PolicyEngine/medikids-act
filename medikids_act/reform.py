@@ -1,30 +1,10 @@
-"""The MediKids Act as PolicyEngine reforms, written against policyengine-us 2.2.2.
+"""PolicyEngine reforms for the MediKids Act.
 
-Three reforms are built here. Each one is passed to
-``policyengine.us.managed_microsimulation(reform=...)`` or, in tests, to
-``policyengine_us.Simulation``.
-
-``current_law_reform``
-    Current law with this analysis's cost conventions: spending totals grown to
-    the reporting year, a federal share of zero for state-funded coverage, and
-    the group-rate pricing variables. It changes nobody's eligibility,
-    enrollment, premium tax credit or CHIP status.
-
-``medikids_reform``
-    The bill on top of ``current_law_reform``: the under-26 group, the
-    enroll-only rule for the premium tax credit, the exemption from community
-    engagement requirements, and the bill's two match rates.
-
-``lookback_reform``
-    Medicaid and CHIP eligibility rules pinned to their values on 2025-01-01,
-    applied to the reporting year's population. Its outputs feed the two
-    reforms above as inputs: who would have been eligible under the State plan
-    as in effect on that date (the bill's test for the 100 percent match), and
-    each state's enrollment under those rules (the base for per-enrollee
-    prices).
-
-Every departure from the engine is a variable or parameter change in this
-file. Engine formulas are reused, not copied, wherever one exists.
+The lookback applies January 1, 2025 eligibility rules to the reporting
+population. Current law and the bill both use the engine's Medicaid prices.
+Current law adjusts the match for waiver adults and former foster youth.
+The bill adds the under-26 group, the enrollment rule for the premium tax
+credit, the community engagement exemption and the alternative match rates.
 """
 
 from __future__ import annotations
@@ -34,12 +14,11 @@ from policyengine_core.parameters import Parameter
 from policyengine_core.periods import instant
 from policyengine_core.reforms import Reform
 from policyengine_us.model_api import *
-from policyengine_us.variables.gov.hhs.medicaid.costs.medicaid_group import MedicaidGroup
-from policyengine_us.variables.gov.hhs.medicaid.costs.per_capita_cost_helpers import (
-    calculate_per_capita_cost,
-)
 from policyengine_us.variables.gov.hhs.medicaid.eligibility.is_medicaid_eligible import (
     is_medicaid_eligible as _engine_is_medicaid_eligible,
+)
+from policyengine_us.variables.gov.hhs.medicaid.medicaid_enrolled import (
+    medicaid_enrolled as _engine_medicaid_enrolled,
 )
 
 from medikids_act import assumptions as A
@@ -59,10 +38,21 @@ LOOKBACK_SUBTREES = (
     "gov.states.ar.dhs.medicaid",
     "gov.states.ca.chhs",
     "gov.states.ca.dhcs",
+    "gov.states.fl.dcf.medicaid",
     "gov.states.il.hfs",
+    "gov.states.me.dhhs.medicaid",
     "gov.states.mo.dss",
     "gov.states.ms.dom",
+    "gov.states.nc.ncdhhs.medicaid",
+    "gov.states.ny.hhs.medicaid",
+    "gov.states.ri.eohhs.medicaid",
+    "gov.states.sd.dss.medicaid",
+    "gov.states.tn.tenncare.medicaid",
+    "gov.states.tx.hhs.chip",
+    "gov.states.tx.hhs.medicaid",
+    "gov.states.ut.dhhs.medicaid",
     "gov.states.va.dmas",
+    "gov.states.wy.health.medicaid",
 )
 
 
@@ -84,36 +74,6 @@ class medikids_under_26(Variable):
     def formula(person, period, parameters):
         in_reporting_year = period.start.year == REPORTING_YEAR
         return (person("age", period) < A.AGE_LIMIT) & in_reporting_year
-
-
-class medikids_federal_immigration_eligible(Variable):
-    value_type = bool
-    entity = Person
-    definition_period = YEAR
-    label = "Meets the federal Medicaid immigration test"
-    documentation = (
-        "The federal part of the engine's Medicaid immigration test: citizens, and people "
-        "in an eligible status who are exempt from or past the five-year bar. It leaves "
-        "out the state-funded routes that the engine's "
-        "is_medicaid_immigration_status_eligible adds (states that cover undocumented "
-        "people, and California's rule), because federal matching funds do not pay for "
-        "those. The dataset carries no years-since-entry input, so the engine's default "
-        "(five years) treats every lawful permanent resident as past the bar."
-    )
-    reference = (
-        "https://www.law.cornell.edu/uscode/text/42/1396b#v",
-        "https://www.law.cornell.edu/uscode/text/8/1613",
-    )
-
-    def formula(person, period, parameters):
-        p = parameters(period).gov.hhs.medicaid.eligibility
-        status = person("immigration_status", period)
-        status_str = status.decode_to_str()
-        citizen = status == status.possible_values.CITIZEN
-        eligible_status = np.isin(status_str, p.eligible_immigration_statuses)
-        bar_exempt = np.isin(status_str, p.bar_exempt_immigration_statuses)
-        past_bar = person("years_since_us_entry", period.this_year) >= p.five_year_bar_years
-        return citizen | (eligible_status & (bar_exempt | past_bar))
 
 
 class medikids_existing_group_eligible(Variable):
@@ -166,7 +126,7 @@ class medikids_in_aca_adult_group(Variable):
         "matched at the state's regular rate. A state whose adult income limit is below "
         "the ACA group's 138 percent is therefore treated as covering adults by waiver. The "
         "variable applies no income cap of its own: in the reporting year no state's adult "
-        "limit exceeds 138 percent (a check confirms it), and the lookback caps the group at "
+        "limit exceeds 138 percent, and the lookback caps the group at "
         "138 percent in lookback_inputs, because DC's 2025 limit was higher."
     )
     reference = (
@@ -185,17 +145,15 @@ class medikids_in_aca_adult_group(Variable):
         return (category == category.possible_values.ADULT) & aca_state
 
 
-class medikids_case_enrolls(Variable):
+class medikids_enrolls(Variable):
     value_type = bool
     entity = Person
     definition_period = YEAR
     default_value = False
-    label = "Enrolls in Medicaid in this switching case"
+    label = "Enroll through the MediKids group"
     documentation = (
-        "Input, set for each switching case. It decides enrollment for people who are "
-        "eligible only through the under-26 group, and adds enrollment for previously "
-        "eligible people the case moves in. The dataset's stored take-up flag is not "
-        "used for people eligible only through the new group."
+        "Set for everyone under 26. Household tests can leave this off to isolate "
+        "the effect of eligibility alone on the premium tax credit."
     )
 
 
@@ -213,20 +171,15 @@ def _matched_under_current_law(person, period):
     """
     category = person("medicaid_category", period)
     in_group = (category != category.possible_values.NONE) | person("ca_ffyp_eligible", period)
-    return in_group & person("medikids_federal_immigration_eligible", period)
+    return in_group & person("is_federal_medicaid_immigration_status_eligible", period)
 
 
 def _current_law_share(person, period, parameters):
     """Federal share under current law, with state-funded coverage at zero.
 
-    The engine (2.2.2) gives the regular match to every enrollee with a
-    Medicaid category, including people who pass the immigration test only
-    through a state-funded route. Federal law pays nothing for them
-    (42 U.S.C. 1396b(v)), so this sets their share to zero, as later
-    policyengine-us versions do. It also gives the regular match to former
-    foster youth, whom the engine leaves at zero, and the regular match to
-    Wisconsin's waiver adults, to whom the engine gives the expansion match
-    (see ``medikids_in_aca_adult_group``).
+    Like the engine, exclude coverage that fails the federal immigration
+    test. Also match California former foster youth at the regular rate and
+    distinguish Wisconsin waiver adults from ACA expansion adults.
     """
     matched = _matched_under_current_law(person, period)
     expansion_fmap = parameters(period).gov.hhs.medicaid.cost_share.expansion_fmap
@@ -252,9 +205,9 @@ def _current_law_share(person, period, parameters):
 #     federal payment for anyone but citizens, lawful permanent residents,
 #     Cuban and Haitian entrants and Compact of Free Association residents. On
 #     the strict reading States must cover everyone else under 26 with no
-#     federal payment. The engine cannot apply that paragraph's exceptions
-#     (emergency care, and the State option for lawfully residing children),
-#     so this reading overstates the loss of federal payment.
+#     federal payment, subject to the engine's lawfully residing option.
+#     Emergency services and an extension of that option to age 26 are
+#     outside this model.
 # adult_group_100
 #     The 1905(ll) test names "full benefits" only. If the ACA adult group's
 #     benchmark coverage does not count as full benefits, its members aged 19
@@ -294,7 +247,7 @@ def _bill_share(person, period, parameters, reading="primary"):
         rate = where(in_adult_group, regular, rate)
     under_bill = where(inside_2025_plan, rate, 1.0)
     if reading == "strict_v5":
-        paid = person("medikids_federal_immigration_eligible", period)
+        paid = person("is_federal_medicaid_immigration_status_eligible", period)
         under_bill = where(paid, under_bill, 0)
     return where(person("medikids_under_26", period), under_bill, current)
 
@@ -328,11 +281,11 @@ def _share_variable(name: str, reading: str) -> type:
     )
 
 
-def _federal_cost_variable(name: str, cost: str, share: str) -> type:
-    """Federal cost: a cost variable times a federal-share variable."""
+def _federal_cost_variable(name: str, share: str) -> type:
+    """Federal part of engine Medicaid cost under an alternative match."""
 
     def formula(person, period, parameters):
-        return person(cost, period) * person(share, period)
+        return person("medicaid_cost", period) * person(share, period)
 
     return type(
         name,
@@ -340,7 +293,7 @@ def _federal_cost_variable(name: str, cost: str, share: str) -> type:
         {
             "value_type": float,
             "entity": Person,
-            "label": f"Federal part of {cost} at {share}",
+            "label": f"Federal part of Medicaid cost at {share}",
             "unit": USD,
             "definition_period": YEAR,
             "defined_for": "medicaid_enrolled",
@@ -355,87 +308,8 @@ def alternative_reading_variables() -> list[type]:
     for reading in READINGS[1:]:
         share = f"medikids_federal_share_{reading}"
         variables.append(_share_variable(share, reading))
-        variables.append(
-            _federal_cost_variable(
-                f"medikids_medicaid_federal_cost_{reading}", "medicaid_cost", share
-            )
-        )
-        variables.append(
-            _federal_cost_variable(
-                f"medikids_group_rate_federal_cost_{reading}", "medikids_group_rate_cost", share
-            )
-        )
+        variables.append(_federal_cost_variable(f"medikids_medicaid_federal_cost_{reading}", share))
     return variables
-
-
-def _state_values(node) -> dict[str, float]:
-    """Values of a by-state parameter node at an instant, keyed by state code."""
-    out = {}
-    for state in StateCode:
-        try:
-            out[state.name] = float(getattr(node, state.name))
-        except (AttributeError, KeyError, TypeError, ValueError):
-            continue
-    return out
-
-
-class medikids_group_rate(Variable):
-    value_type = float
-    entity = Person
-    unit = USD
-    definition_period = YEAR
-    label = "Medicaid cost per enrollee at MACPAC group rates"
-    documentation = (
-        "The second pricing. Under 19: the state's child-group rate from the engine's "
-        "parameters (MACPAC benefit spending divided by enrollment), rescaled so that the "
-        "national average equals MACPAC's fiscal 2023 child spending per full-year-"
-        "equivalent enrollee. Ages 19 to 25: MACPAC's fiscal 2023 national rate for the "
-        "'other adult' group, all enrollees. That is a choice, not the engine's grouping: "
-        "the engine puts ACA adult-group members in its expansion-adult group. Both are "
-        "grown to the reporting year. Zero at 26 and over."
-    )
-    reference = "https://www.macpac.gov/wp-content/uploads/2026/02/MACSTATS_Feb2026_WEB_508.pdf"
-
-    def formula(person, period, parameters):
-        age = person("age", period)
-        child_group = np.full(person.count, MedicaidGroup.CHILD)
-        state_child_rate = calculate_per_capita_cost(
-            person, period, parameters, child_group, MedicaidGroup, groups=[MedicaidGroup.CHILD]
-        )
-        p = parameters(period).calibration.gov.hhs.medicaid
-        spending = _state_values(p.spending.by_eligibility_group.child)
-        enrollment = _state_values(p.enrollment.child)
-        national_rate = sum(spending.values()) / sum(enrollment[s] for s in spending)
-        child_rate = (
-            state_child_rate
-            * (A.MACPAC_FY2023_PER_FYE["child"] / national_rate)
-            * A.group_rate_growth("child")
-        )
-        adult_rate = A.MACPAC_FY2023_PER_FYE["other_adult"] * A.group_rate_growth("other_adult")
-        rate = where(age < A.CHILD_AGE_LIMIT, child_rate, adult_rate)
-        return where(age < A.AGE_LIMIT, rate, 0)
-
-
-class medikids_group_rate_cost(Variable):
-    value_type = float
-    entity = Person
-    unit = USD
-    definition_period = YEAR
-    label = "Medicaid cost of enrollees under 26 at MACPAC group rates"
-    defined_for = "medicaid_enrolled"
-    adds = ["medikids_group_rate"]  # noqa: RUF012 (the engine expects a list here)
-
-
-class medikids_group_rate_federal_cost(Variable):
-    value_type = float
-    entity = Person
-    unit = USD
-    definition_period = YEAR
-    label = "Federal share of the group-rate Medicaid cost"
-    defined_for = "medicaid_enrolled"
-
-    def formula(person, period, parameters):
-        return person("medikids_group_rate_cost", period) * person("medicaid_federal_share", period)
 
 
 # --- Variables the bill replaces ---------------------------------------------
@@ -463,47 +337,21 @@ class medicaid_enrolled(Variable):
     label = "Medicaid enrolled"
     definition_period = YEAR
     documentation = (
-        "People eligible through an existing group enroll if the dataset's take-up flag "
-        "says so, or if the switching case moves them in. People eligible only through "
-        "the under-26 group enroll only if the switching case says so."
+        "Keep the engine's Medicaid take-up and Rhode Island postpartum CHIP "
+        "continuation rule for existing groups. Everyone under 26 who chooses "
+        "the new group enrolls regardless of stored take-up."
     )
     reference = "https://www.law.cornell.edu/uscode/text/42/1396a"
     defined_for = "is_medicaid_eligible"
 
     def formula(person, period, parameters):
         existing = person("medikids_existing_group_eligible", period)
-        stored = person("takes_up_medicaid_if_eligible", period)
-        chosen = person("medikids_case_enrolls", period)
-        return where(existing, stored | chosen, chosen)
+        enrolled = _engine_medicaid_enrolled.formula(person, period, parameters)
+        chosen = person("medikids_under_26", period) & person("medikids_enrolls", period)
+        return (existing & enrolled) | chosen
 
 
 # --- Reform builders ---------------------------------------------------------
-
-
-_UNSCALED = "medikids_unscaled_value"
-
-
-def _scale_by_state(node, factor: float) -> None:
-    """Multiply each state's value in the reporting year by ``factor``.
-
-    The engine applies a reform's ``apply`` twice while it builds a system, so
-    the unscaled value is remembered on the parameter and the scaling is the
-    same however many times this runs.
-    """
-    for parameter in node.get_descendants():
-        if not isinstance(parameter, Parameter):
-            continue
-        if _UNSCALED not in parameter.metadata:
-            parameter.metadata[_UNSCALED] = parameter(_START)
-        parameter.update(start=_START, stop=_STOP, value=parameter.metadata[_UNSCALED] * factor)
-
-
-def _grow_cost_inputs(parameters):
-    """Grow the engine's flat calibration totals to the reporting year."""
-    calibration = parameters.calibration.gov.hhs
-    _scale_by_state(calibration.medicaid.totals.spending, A.model_allocation_growth())
-    _scale_by_state(calibration.cms.chip.spending.separate_chip.total, A.chip_growth())
-    return parameters
 
 
 def _apply_bill_parameters(parameters):
@@ -526,15 +374,11 @@ def _apply_bill_parameters(parameters):
 
 _SHARED_VARIABLES = (
     medikids_under_26,
-    medikids_federal_immigration_eligible,
     medikids_existing_group_eligible,
     medikids_lookback_eligible,
     medikids_lookback_adult_group,
     medikids_in_aca_adult_group,
-    medikids_case_enrolls,
-    medikids_group_rate,
-    medikids_group_rate_cost,
-    medikids_group_rate_federal_cost,
+    medikids_enrolls,
 )
 
 
@@ -544,20 +388,19 @@ _SHARED_VARIABLES = (
 
 
 def current_law_reform() -> type[Reform]:
-    """Current law with this analysis's cost conventions. No one's coverage changes."""
+    """Current law with the match conventions shared by the bill."""
 
     class current_law(Reform):
         def apply(self):
             for variable in _SHARED_VARIABLES:
                 self.update_variable(variable)
             self.update_variable(_share_variable("medicaid_federal_share", "current_law"))
-            self.modify_parameters(_grow_cost_inputs)
 
     return current_law
 
 
 def medikids_reform() -> type[Reform]:
-    """The bill, on top of the current-law cost conventions."""
+    """The bill with each reading of the federal match."""
 
     class medikids(Reform):
         def apply(self):
@@ -568,7 +411,6 @@ def medikids_reform() -> type[Reform]:
                 self.update_variable(variable)
             self.update_variable(is_medicaid_eligible)
             self.update_variable(medicaid_enrolled)
-            self.modify_parameters(_grow_cost_inputs)
             self.modify_parameters(_apply_bill_parameters)
 
     return medikids
@@ -622,10 +464,7 @@ class medikids_lookback_title_xix_eligible(Variable):
     )
 
     def formula(person, period, parameters):
-        category = person("medicaid_category", period)
-        in_category = category != category.possible_values.NONE
-        federal = person("medikids_federal_immigration_eligible", period)
-        return (in_category | person("ca_ffyp_eligible", period)) & federal
+        return _matched_under_current_law(person, period)
 
 
 def lookback_inputs(eligible, in_aca_adult_group, income_level) -> dict[str, np.ndarray]:
@@ -653,7 +492,6 @@ def lookback_reform() -> type[Reform]:
     class lookback(Reform):
         def apply(self):
             self.update_variable(medikids_under_26)
-            self.update_variable(medikids_federal_immigration_eligible)
             self.update_variable(medikids_lookback_title_xix_eligible)
             self.update_variable(medikids_in_aca_adult_group)
 
