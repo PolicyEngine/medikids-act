@@ -1,5 +1,6 @@
 """Exercise the dataset-only price index on two invented Texas households."""
 
+import subprocess
 from types import SimpleNamespace
 
 import numpy as np
@@ -31,7 +32,7 @@ def test_survey_join_reorders_people_and_rejects_duplicate_ids():
         pipeline.coverage_flags(sim)
 
 
-def test_new_enrollee_keeps_the_projected_baseline_index():
+def test_new_enrollee_keeps_the_projected_baseline_index(tmp_path, monkeypatch):
     from policyengine_us import Microsimulation
     from policyengine_us.data.dataset_schema import USSingleYearDataset
 
@@ -64,10 +65,15 @@ def test_new_enrollee_keeps_the_projected_baseline_index():
         marital_unit=pd.DataFrame({"marital_unit_id": ids}),
         **groups,
     )
-    sim = Microsimulation(dataset=households, dataset_end_year=YEAR)
-    # Make their raw indexes distinct. Only the first child contributes to
-    # the baseline cell mean. Recalculating it on enrollment would reprice both.
-    sim.set_input("medicaid_slcsp_cost_index", YEAR, np.array([1.0, 1.0, 1.0, 2.0]))
+
+    def project():
+        sim = Microsimulation(dataset=households, dataset_end_year=YEAR)
+        # Make their raw indexes distinct. Only the first child contributes to
+        # the baseline cell mean. Recalculating it on enrollment would reprice both.
+        sim.set_input("medicaid_slcsp_cost_index", YEAR, np.array([1.0, 1.0, 1.0, 2.0]))
+        return sim
+
+    sim = project()
     survey = pipeline.coverage_flags(sim)
     assert survey["medicaid_last_year"].tolist() == [False, True, False, False]
     index = pipeline.array(sim, "medicaid_slcsp_relative_cost_index")
@@ -81,3 +87,100 @@ def test_new_enrollee_keeps_the_projected_baseline_index():
     assert employer.cost_per_new_enrollee_esi_dropped == pytest.approx(price[3] / 0.22)
     assert employer.esi_children_with_parent == employer.people > 0
     assert employer.payroll_tax_change > 0
+
+    # A national run gives each stage a new simulation and passes saved arrays.
+    monkeypatch.setenv("MEDIKIDS_RESULTS", str(tmp_path))
+    done = {}
+    for name, stage in pipeline.STAGES.items():
+        pipeline.save_stage(name, stage(project(), done), "stamp")
+        done[name] = pipeline.load_stage(name, "stamp")
+    pd.testing.assert_frame_equal(pipeline.combine(done), inputs, check_exact=True)
+
+
+def test_saved_stages_need_the_same_committed_code_and_data(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIKIDS_RESULTS", str(tmp_path))
+    arrays = {"enrolled": np.array([True, False]), "state": np.array(["CA", "TX"])}
+    assert pipeline.load_stage("current_law", "a") is None
+    pipeline.save_stage("current_law", arrays, "a")
+    saved = pipeline.load_stage("current_law", "a")
+    assert saved.keys() == arrays.keys()
+    assert all(np.array_equal(saved[key], arrays[key]) for key in arrays)
+    assert pipeline.load_stage("current_law", "b") is None
+    assert [path.name for path in tmp_path.iterdir()] == ["stage_current_law.npz"]
+    pipeline.save_stage("current_law", arrays, "a+uncommitted")
+    assert pipeline.load_stage("current_law", "a+uncommitted") is None
+
+
+def test_a_restart_skips_saved_stages_and_a_failed_stage_stops_the_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("MEDIKIDS_RESULTS", str(tmp_path))
+    monkeypatch.setattr(pipeline, "certified_dataset", lambda: None)
+    monkeypatch.setattr(pipeline, "run_stamp", lambda spec: "{}")
+    monkeypatch.setattr(pipeline, "combine", lambda done: pd.DataFrame({"stages": [len(done)]}))
+    monkeypatch.setattr(pipeline, "parent_table", lambda done: pd.DataFrame({"state": ["US"]}))
+    ran, fail = [], ["everyone"]
+
+    def run(command, check):
+        name = command[-1]
+        ran.append(name)
+        if name in fail:
+            raise subprocess.CalledProcessError(86, command)
+        pipeline.save_stage(name, {"skipped": np.array(["x"])}, "{}")
+
+    monkeypatch.setattr(pipeline.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        pipeline.main()
+    assert ran == ["survey", "lookback", "current_law", "everyone"]
+    assert not (tmp_path / "medikids_inputs.csv").exists()
+    ran.clear()
+    fail.clear()
+    pipeline.main()
+    assert ran == ["everyone", "parents", "dropped", "raised"]
+    assert (tmp_path / "medikids_inputs.csv").exists()
+
+
+def test_covering_a_child_can_admit_the_parent_and_is_counted_apart():
+    from policyengine_us import Microsimulation
+    from policyengine_us.data.dataset_schema import USSingleYearDataset
+
+    # Utah covers low-income adults, and does not cover undocumented children.
+    ids = [11, 12, 21]
+    people = pd.DataFrame(
+        {
+            "person_id": ids,
+            "person_marital_unit_id": ids,
+            "age": [45, 10, 45],
+            "parent_1_id": [0, 11, 0],
+            "employment_income_before_lsr": [20_000, 0, 12_000],
+            "immigration_status_str": ["CITIZEN", "UNDOCUMENTED", "CITIZEN"],
+            "takes_up_medicaid_if_eligible": True,
+            "NOW_COV": [2, 2, 2],
+            "CAID": 2,
+            "MCARE": 2,
+            "MIL": 2,
+            "CHAMPVA": 2,
+        }
+    )
+    groups = {}
+    for entity in ("household", "spm_unit", "family", "tax_unit"):
+        people[f"person_{entity}_id"] = [1, 1, 2]
+        groups[entity] = pd.DataFrame({f"{entity}_id": [1, 2]})
+    groups["household"]["household_weight"] = [10.0, 5.0]
+    groups["household"]["state_code"] = "UT"
+    data = USSingleYearDataset(
+        time_period=2024,
+        person=people,
+        marital_unit=pd.DataFrame({"marital_unit_id": ids}),
+        **groups,
+    )
+    sim = Microsimulation(dataset=data, dataset_end_year=YEAR)
+    done = pipeline.run_stages(sim, pipeline.coverage_flags(sim))
+    assert done["current_law"][pipeline.PARENT_RULE].tolist() == [False, True, True]
+    assert done["parents"]["gains"].tolist() == [True, False, False]
+    inputs = pipeline.combine(done)
+    weight = done["current_law"]["person_weight"]
+    assert inputs[inputs.state == "US"].new_enrollees.sum() == pytest.approx(weight[1])
+    table = pipeline.parent_table(done).set_index("state")
+    assert table.loc["US"].equals(table.loc["UT"])
+    assert table.loc["US", "parents_gaining"] == pytest.approx(weight[0])
+    assert 0 < table.loc["US", "federal_cost"] < table.loc["US", "medicaid_cost"]

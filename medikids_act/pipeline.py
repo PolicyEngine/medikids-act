@@ -1,4 +1,10 @@
-"""National inputs for the MediKids Act estimate."""
+"""National inputs for the MediKids Act estimate.
+
+A national run goes stage by stage. Each stage runs in a process of its own, so
+its simulations leave memory when it ends, and saves its arrays at once. A
+restart with the same code, data and package versions skips the saved stages.
+The population is never split: Medicaid prices are normalized within each state.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +12,7 @@ import gc
 import json
 import os
 import resource
+import subprocess
 import sys
 import threading
 import time
@@ -14,6 +21,7 @@ from importlib import metadata
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from medikids_act import assumptions as A
 from medikids_act import coverage as COV
@@ -42,7 +50,6 @@ def log(message: str) -> None:
 
 def code_version() -> str:
     """The repository commit the run used, with a mark if the tree had uncommitted changes."""
-    import subprocess
 
     def git(*args: str) -> str:
         done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
@@ -99,7 +106,11 @@ def guard_memory() -> None:
 
 def array(sim, name, entity="person"):
     """Get raw values in engine order. Aggregate with person weights only once."""
-    return np.asarray(sim.calculate(name, Y, map_to=entity))
+    started = time.monotonic()
+    values = np.asarray(sim.calculate(name, Y, map_to=entity))
+    if (seconds := time.monotonic() - started) > 30:
+        log(f"{sim.branch_name}: {name} took {seconds:.0f} s")
+    return values
 
 
 @contextmanager
@@ -155,7 +166,8 @@ def federal_taxes(sim):
     return income, payroll
 
 
-def wage_changes(sim, unit, eligible, weights, increment=A.WAGE_INCREMENT):
+def wage_changes(sim, unit, eligible, weights, increment=A.WAGE_INCREMENT, before=None):
+    """Pass the taxes before the raise to avoid calculating current law again."""
     from policyengine_core.periods import period
     from policyengine_us.variables.household.demographic.person._parent_links import (
         co_resident_parent_indices,
@@ -168,7 +180,7 @@ def wage_changes(sim, unit, eligible, weights, increment=A.WAGE_INCREMENT):
     if eligible.any() and not child.any():
         raise ValueError("no co-resident parent links for anyone under 26 with employer coverage")
     counts = np.bincount(parent[child], minlength=wages.size)
-    income, payroll = federal_taxes(sim)
+    income, payroll = before or federal_taxes(sim)
     with experiment(sim, "parent_raise") as raised:
         raised.set_input("employment_income", Y, wages + increment * counts)
         after_income, after_payroll = federal_taxes(raised)
@@ -188,13 +200,24 @@ def dropped_prices(sim, esi, new):
         return array(dropped, "medicaid_cost_if_enrolled").astype(float)
 
 
-def enrollment(sim, flags, young, enrolled):
+# Federal rules let a parent into the Medicaid adult group only if the children they
+# live with have coverage (42 CFR 435.119(c)). Covering the children can admit parents.
+PARENT_RULE = "meets_medicaid_adult_group_child_coverage_requirement"
+
+
+def bill_inputs(bill, flags, young):
+    for name, values in flags.items():
+        bill.set_input(name, Y, values)
+    bill.set_input("medikids_enrolls", Y, young)
+
+
+def enrollment(sim, flags, young, enrolled, price, parent_rule):
+    """Everyone under 26 enrolls. Hold the parent rule at current law, so nobody older changes."""
     from medikids_act.reform import READINGS, medikids_reform
 
     with experiment(sim, "everyone", medikids_reform()) as bill:
-        for name, values in flags.items():
-            bill.set_input(name, Y, values)
-        bill.set_input("medikids_enrolls", Y, young)
+        bill_inputs(bill, flags, young)
+        bill.set_input(PARENT_RULE, Y, parent_rule)
         if not np.array_equal(array(bill, "medicaid_enrolled"), enrolled | young):
             raise ValueError("enrollment change differs from the intended under-26 group")
         if not np.array_equal(
@@ -205,90 +228,276 @@ def enrollment(sim, flags, young, enrolled):
         for reading in READINGS[1:]:
             shares[reading] = array(bill, f"medikids_federal_share_{reading}")
         cost = array(bill, "medicaid_cost").astype(float)
-        price = array(sim, "medicaid_cost_if_enrolled")
         if not np.allclose(cost[young], price[young], rtol=1e-6):
             raise ValueError("reform repriced under-26 enrollees")
         return cost, shares, array(bill, "used_aca_ptc", "tax_unit").astype(float)
 
 
-def estimate(sim, survey):
-    """Produce inputs from a single current-law population and its branches."""
-    age = array(sim, "age")
-    weight = array(sim, "person_weight").astype(float)
+def parent_gains(sim, flags, young, enrolled, parent_rule):
+    """Older people who join Medicaid because the bill covers the children they live with."""
+    from medikids_act.reform import medikids_reform
+
+    with experiment(sim, "parents", medikids_reform()) as bill:
+        bill_inputs(bill, flags, young)
+        after = array(bill, "medicaid_enrolled")
+        gains = after & ~(enrolled | young)
+        if (enrolled & ~after).any() or (parent_rule & ~array(bill, PARENT_RULE)).any():
+            raise ValueError("covering children took someone out of Medicaid")
+        if (gains & parent_rule).any():
+            raise ValueError("an older person joined for a reason other than children's coverage")
+        cost = np.where(gains, array(bill, "medicaid_cost").astype(float), 0)
+        return {
+            "gains": gains,
+            "cost": cost,
+            "federal_cost": cost * array(bill, "medicaid_federal_share"),
+            "after": array(bill, "used_aca_ptc", "tax_unit").astype(float),
+        }
+
+
+def current_law(sim, done):
+    """Everything the later stages and the tables need from the baseline."""
+    entity = {
+        name: group.members_entity_id for name, group in sim.populations.items() if name != "person"
+    }
+    income, payroll = federal_taxes(sim)
+    return (
+        {name: array(sim, name) for name in COV.ENGINE_INPUTS}
+        | {
+            name: array(sim, name)
+            for name in ("age", "person_weight", "medicaid_cost_if_enrolled", PARENT_RULE)
+        }
+        | {
+            "state": array(sim, "state_code_str").astype(str),
+            "tax_unit_weight": array(sim, "tax_unit_weight", "tax_unit"),
+            "used_aca_ptc": array(sim, "used_aca_ptc", "tax_unit").astype(float),
+            "tax_unit": entity["tax_unit"],
+            "household": entity["household"],
+            "income": income,
+            "payroll": payroll,
+        }
+    )
+
+
+def everyone(sim, done):
+    """The bill with everyone under 26 enrolled."""
+    base = done["current_law"]
+    cost, shares, after = enrollment(
+        sim,
+        done["lookback"],
+        base["age"] < A.AGE_LIMIT,
+        base["medicaid_enrolled"],
+        base["medicaid_cost_if_enrolled"],
+        base[PARENT_RULE],
+    )
+    return {"cost": cost, "after": after} | {f"share_{k}": v for k, v in shares.items()}
+
+
+def parents(sim, done):
+    """The same enrollment with the parent rule free to respond."""
+    base = done["current_law"]
+    return parent_gains(
+        sim,
+        done["lookback"],
+        base["age"] < A.AGE_LIMIT,
+        base["medicaid_enrolled"],
+        base[PARENT_RULE],
+    )
+
+
+def dropped(sim, done):
+    """Medicaid prices if new enrollees leave their employer plans."""
+    base = done["current_law"]
+    new = (base["age"] < A.AGE_LIMIT) & ~base["medicaid_enrolled"]
+    return {"price": dropped_prices(sim, base["has_esi"], new)}
+
+
+def raised(sim, done):
+    """Federal taxes after the parents' raise."""
+    base = done["current_law"]
+    child, income_tax, payroll_tax = wage_changes(
+        sim,
+        base["tax_unit"],
+        (base["age"] < A.AGE_LIMIT) & base["has_esi"],
+        (base["person_weight"].astype(float), base["tax_unit_weight"].astype(float)),
+        before=(base["income"], base["payroll"]),
+    )
+    return {"wage_child": child, "income_tax": income_tax, "payroll_tax": payroll_tax}
+
+
+STAGES = {
+    "survey": lambda sim, done: coverage_flags(sim),
+    "lookback": lambda sim, done: lookback(sim),
+    "current_law": current_law,
+    "everyone": everyone,
+    "parents": parents,
+    "dropped": dropped,
+    "raised": raised,
+}
+
+
+def combine(done):
+    """Aggregate the saved arrays. No simulation is needed."""
+    base, bill = done["current_law"], done["everyone"]
+    age, enrolled = base["age"], base["medicaid_enrolled"]
+    weight = base["person_weight"].astype(float)
     young = age < A.AGE_LIMIT
-    unit = sim.populations["tax_unit"].members_entity_id
-    weights = weight, array(sim, "tax_unit_weight", "tax_unit").astype(float)
-    flags = lookback(sim)
-    # The branch and its populations reference each other. Collect only
-    # after the helper returns, when its context manager has released it.
-    gc.collect()
-    log("lookback complete")
-    baseline = {name: array(sim, name) for name in COV.ENGINE_INPUTS}
+    new = young & ~enrolled
+    weights = weight, base["tax_unit_weight"].astype(float)
     coverage, _ = COV.classify(
-        baseline | survey,
+        {name: base[name] for name in COV.ENGINE_INPUTS} | done["survey"],
         age=age,
         weights=weight,
-        household_id=sim.populations["household"].members_entity_id,
+        household_id=base["household"],
     )
-    esi = baseline["has_esi"]
-    enrolled = baseline["medicaid_enrolled"]
-    new = young & ~enrolled
-    before = array(sim, "used_aca_ptc", "tax_unit").astype(float)
-    cost, shares, after = enrollment(sim, flags, young, enrolled)
-    gc.collect()
-    ptc = credit_loss(before, after, unit, new, baseline["person_receives_aca"], weights)
-    log("enrollment and credits complete")
-    dropped = dropped_prices(sim, esi, new)
-    gc.collect()
-    wage_child, income_tax, payroll_tax = wage_changes(sim, unit, young & esi, weights)
-    log("employer coverage and wages complete")
     return aggregate(
         age=age,
-        state=array(sim, "state_code_str"),
+        state=base["state"],
         weight=weight,
         coverage=coverage,
-        outside=~flags["medikids_lookback_eligible"],
+        outside=~done["lookback"]["medikids_lookback_eligible"],
         new=new,
-        cost=cost,
-        dropped=dropped,
-        shares=shares,
-        ptc=ptc,
-        esi=esi,
-        wage_child=wage_child,
-        income_tax=income_tax,
-        payroll_tax=payroll_tax,
+        cost=bill["cost"],
+        dropped=done["dropped"]["price"],
+        shares={k.removeprefix("share_"): v for k, v in bill.items() if k.startswith("share_")},
+        ptc=credit_loss(
+            base["used_aca_ptc"],
+            bill["after"],
+            base["tax_unit"],
+            new,
+            base["person_receives_aca"],
+            weights,
+        ),
+        esi=base["has_esi"],
+        **done["raised"],
     )
 
 
-def main():
-    if os.environ.get("CI"):
-        raise SystemExit("National inputs cannot run in CI.")
-    import policyengine as pe
+def parent_table(done):
+    """Totals for older people who gain Medicaid, for the US and each state."""
+    base, gain = done["current_law"], done["parents"]
+    weight, unit_weight = base["person_weight"].astype(float), base["tax_unit_weight"].astype(float)
+    # Everyone in a tax unit lives in one state in the certified data.
+    unit_state = np.empty(unit_weight.size, dtype=base["state"].dtype)
+    unit_state[base["tax_unit"]] = base["state"]
+    lost = (done["everyone"]["after"] - gain["after"]) * unit_weight
+    rows = []
+    for state in ("US", *np.unique(base["state"])):
+        person = np.ones(weight.size, bool) if state == "US" else base["state"] == state
+        unit = np.ones(unit_weight.size, bool) if state == "US" else unit_state == state
+        rows.append(
+            {
+                "state": state,
+                "parents_gaining": weight[person & gain["gains"]].sum(),
+                "medicaid_cost": (weight * gain["cost"])[person].sum(),
+                "federal_cost": (weight * gain["federal_cost"])[person].sum(),
+                "further_ptc_loss": lost[unit].sum(),
+            }
+        )
+    return pd.DataFrame(rows)
 
-    from medikids_act.reform import SKIPPED_AT_LOOKBACK
 
-    guard_memory()
-    started = time.monotonic()
-    commit = code_version()
-    spec = certified_dataset()
-    sim = pe.us.managed_microsimulation(dataset_end_year=Y)
-    inputs = estimate(sim, coverage_flags(sim))
-    if code_version() != commit:
-        raise SystemExit("The code changed during the run.")
+def run_stages(sim, survey):
+    """All stages on one simulation. National runs use a process per stage instead."""
+    done = {"survey": survey}
+    for name, stage in STAGES.items():
+        if name not in done:
+            done[name] = stage(sim, done)
+            # A branch and its populations reference each other.
+            gc.collect()
+            log(f"{name} complete")
+    return done
+
+
+def estimate(sim, survey):
+    return combine(run_stages(sim, survey))
+
+
+def run_stamp(spec) -> str:
+    """What the saved arrays depend on."""
     versions = ("policyengine", "policyengine-us", "policyengine-core")
     record = {
         "year": Y,
-        "code_version": commit,
+        "code_version": code_version(),
         "dataset": spec.source_uri,
         "sha256": spec.sha256,
         "versions": {p: metadata.version(p) for p in versions},
-        "parameters_without_a_lookback_value": sorted(set(SKIPPED_AT_LOOKBACK)),
     }
+    return json.dumps(record, sort_keys=True)
+
+
+def save_stage(name: str, arrays: dict, stamp: str) -> None:
+    """Write the whole file, then give it its name, so a stopped run leaves no partial stage."""
+    path = results_dir() / f"stage_{name}.npz"
+    part = path.with_suffix(".part")
+    with open(part, "wb") as file:
+        np.savez_compressed(file, stamp=np.array(stamp), **arrays)
+        file.flush()
+        os.fsync(file.fileno())
+    part.replace(path)
+
+
+def load_stage(name: str, stamp: str) -> dict | None:
+    """Saved arrays from this exact code, data and package versions. Never from uncommitted code."""
+    path = results_dir() / f"stage_{name}.npz"
+    if not path.is_file() or "+uncommitted" in stamp:
+        return None
+    with np.load(path, allow_pickle=False) as saved:
+        if str(saved["stamp"]) != stamp:
+            return None
+        return {key: saved[key] for key in saved.files if key != "stamp"}
+
+
+def run_stage(name: str) -> None:
+    import policyengine as pe
+
+    guard_memory()
+    stamp = run_stamp(certified_dataset())
+    done = {}
+    for earlier in STAGES:
+        if earlier == name:
+            break
+        done[earlier] = load_stage(earlier, stamp)
+        if done[earlier] is None:
+            raise SystemExit(f"stage {earlier} has no saved result for this code and data")
+        done[earlier].pop("skipped", None)
+    log(f"{name}: starting")
+    sim = pe.us.managed_microsimulation(dataset_end_year=Y)
+    log(f"{name}: population projected")
+    arrays = STAGES[name](sim, done)
+    if name == "lookback":
+        from medikids_act.reform import SKIPPED_AT_LOOKBACK
+
+        arrays = arrays | {"skipped": np.array(sorted(set(SKIPPED_AT_LOOKBACK)), dtype=str)}
+    if run_stamp(certified_dataset()) != stamp:
+        raise SystemExit("The code changed during the run.")
+    save_stage(name, arrays, stamp)
+    log(f"{name}: saved")
+
+
+def main(argv=()):
+    if os.environ.get("CI"):
+        raise SystemExit("National inputs cannot run in CI.")
+    if argv:
+        return run_stage(*argv)
+    started = time.monotonic()
+    stamp = run_stamp(certified_dataset())
+    if "+uncommitted" in stamp:
+        raise SystemExit("Commit the code first: stages are saved under its commit.")
+    done = {}
+    for name in STAGES:
+        if load_stage(name, stamp) is None:
+            subprocess.run([sys.executable, "-m", "medikids_act.pipeline", name], check=True)
+        else:
+            log(f"{name}: already saved")
+        done[name] = load_stage(name, stamp)
+    record = json.loads(stamp)
+    record["parameters_without_a_lookback_value"] = done["lookback"].pop("skipped").tolist()
     out = results_dir()
-    inputs.to_csv(out / "medikids_inputs.csv", index=False)
+    combine(done).to_csv(out / "medikids_inputs.csv", index=False)
+    parent_table(done).to_csv(out / "medikids_parents.csv", index=False)
     (out / "medikids_run.json").write_text(json.dumps(record, indent=2) + "\n")
     log(f"inputs written in {time.monotonic() - started:.0f} s")
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

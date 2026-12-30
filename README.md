@@ -40,7 +40,7 @@ MEDIKIDS_ALLOW_DOWNLOAD=1 uv run python -m medikids_act.pipeline
 
 The command allows PolicyEngine to fetch the certified file into `data/` if needed. Omit the environment variable to require an existing file with the expected hash. One managed population supplies all comparisons. Allow roughly 16–32 GB of memory and 15–45 minutes on a modern workstation, excluding setup and download. These are planning estimates pending a national run. The process logs elapsed time and peak memory. Set `MEDIKIDS_MAX_RSS_GB` to stop above a chosen limit.
 
-The CSV and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. Keep both files out of version control.
+The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop: stages saved by the same commit, data file and package versions are skipped. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. Keep both files out of version control.
 
 ## Tests
 

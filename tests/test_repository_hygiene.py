@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep both current and legacy analysis outputs out of version control.
 RUN_OUTPUT_PATTERNS = (
     "medikids_inputs.csv",
+    "medikids_parents.csv",
     "medikids_run.json",
     "table_*.csv",
     "summary.md",

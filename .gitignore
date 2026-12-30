@@ -11,9 +11,11 @@ outputs/
 logs/
 data/
 *.npz
+*.part
 *.h5
 # Also exclude current and legacy outputs written to a custom directory.
 medikids_inputs.csv
+medikids_parents.csv
 medikids_run.json
 table_*.csv
 summary.md
