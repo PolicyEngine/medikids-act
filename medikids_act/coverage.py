@@ -46,15 +46,6 @@ class Coverage(IntEnum):
     UNINSURED = 7  # uninsured at the interview (measured, or imputed at the measured rate)
 
 
-# The five groups the estimate reports.
-SUMMARY_GROUPS = {
-    "Medicaid or CHIP": (Coverage.MEDICAID, Coverage.CHIP, Coverage.MEDICAID_REPORTED),
-    "Employer": (Coverage.EMPLOYER,),
-    "Marketplace": (Coverage.MARKETPLACE,),
-    "Other": (Coverage.BASIC_HEALTH, Coverage.OTHER),
-    "Uninsured": (Coverage.UNINSURED,),
-}
-
 # Person-level booleans from the current-law run. `person_receives_aca`
 # already includes the tax unit's take-up.
 MODELED = (
@@ -67,7 +58,6 @@ MODELED = (
 REPORTED_EMPLOYER = "has_esi"
 REPORTED_MARKETPLACE = "has_marketplace_health_coverage_at_interview"
 REPORTED_MEDICAID = "has_medicaid_health_coverage_at_interview"
-INDIAN_HEALTH_SERVICE = "has_indian_health_service_coverage_at_interview"
 ENGINE_INPUTS = (*MODELED, REPORTED_EMPLOYER, REPORTED_MARKETPLACE, REPORTED_MEDICAID)
 
 # Survey items read straight from the dataset's person table. The engine has no
@@ -194,12 +184,3 @@ def classify(
         "imputed": unmeasured,
     }
     return coverage.astype(int), record
-
-
-def summary_group(coverage: np.ndarray) -> np.ndarray:
-    """Map coverage classes to the five reported groups (as their names)."""
-    coverage = np.asarray(coverage)
-    out = np.empty(coverage.shape, dtype=object)
-    for name, members in SUMMARY_GROUPS.items():
-        out[np.isin(coverage, [int(m) for m in members])] = name
-    return out
