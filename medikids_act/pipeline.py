@@ -16,6 +16,8 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
+import zlib
 from contextlib import contextmanager
 from importlib import metadata
 from pathlib import Path
@@ -49,15 +51,17 @@ def log(message: str) -> None:
 
 
 def code_version() -> str:
-    """The repository commit the run used, with a mark if the tree had uncommitted changes."""
+    """The commit in use, with a mark if tracked files differ from it. Stops if git cannot say."""
 
     def git(*args: str) -> str:
-        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
-        return done.stdout.strip() if done.returncode == 0 else ""
+        command = ["git", "-C", str(ROOT), *args]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        if done.returncode:
+            raise SystemExit(f"git {args[0]} failed, so the code version is unknown")
+        return done.stdout.strip()
 
-    commit = git("rev-parse", "HEAD") or "unknown"
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
-    return commit + ("+uncommitted" if dirty else "")
+    return git("rev-parse", "HEAD") + ("+uncommitted" if dirty else "")
 
 
 def certified_dataset():
@@ -212,14 +216,21 @@ def bill_inputs(bill, flags, young):
 
 
 def enrollment(sim, flags, young, enrolled, price, parent_rule):
-    """Everyone under 26 enrolls. Hold the parent rule at current law, so nobody older changes."""
+    """Everyone under 26 enrolls. Hold the parent rule at current law for older people only.
+
+    For parents under 26 the rule is met, because the bill covers their children.
+    """
     from medikids_act.reform import READINGS, medikids_reform
 
     with experiment(sim, "everyone", medikids_reform()) as bill:
         bill_inputs(bill, flags, young)
-        bill.set_input(PARENT_RULE, Y, parent_rule)
-        if not np.array_equal(array(bill, "medicaid_enrolled"), enrolled | young):
-            raise ValueError("enrollment change differs from the intended under-26 group")
+        bill.set_input(PARENT_RULE, Y, young | parent_rule)
+        after = array(bill, "medicaid_enrolled")
+        if not after[young].all():
+            raise ValueError("someone under 26 did not enroll")
+        # Other programs could still link an older person's Medicaid to the bill. Record
+        # any such change: the tables cost people under 26 only.
+        older = after != (enrolled | young)
         if not np.array_equal(
             array(bill, "medikids_lookback_eligible"), flags["medikids_lookback_eligible"]
         ):
@@ -230,7 +241,7 @@ def enrollment(sim, flags, young, enrolled, price, parent_rule):
         cost = array(bill, "medicaid_cost").astype(float)
         if not np.allclose(cost[young], price[young], rtol=1e-6):
             raise ValueError("reform repriced under-26 enrollees")
-        return cost, shares, array(bill, "used_aca_ptc", "tax_unit").astype(float)
+        return cost, shares, array(bill, "used_aca_ptc", "tax_unit").astype(float), older
 
 
 def parent_gains(sim, flags, young, enrolled, parent_rule):
@@ -240,14 +251,14 @@ def parent_gains(sim, flags, young, enrolled, parent_rule):
     with experiment(sim, "parents", medikids_reform()) as bill:
         bill_inputs(bill, flags, young)
         after = array(bill, "medicaid_enrolled")
-        gains = after & ~(enrolled | young)
-        if (enrolled & ~after).any() or (parent_rule & ~array(bill, PARENT_RULE)).any():
-            raise ValueError("covering children took someone out of Medicaid")
-        if (gains & parent_rule).any():
-            raise ValueError("an older person joined for a reason other than children's coverage")
+        if not array(bill, PARENT_RULE).all():
+            raise ValueError("a parent still has a child without coverage")
+        changed = after != (enrolled | young)
+        gains = changed & after & ~parent_rule
         cost = np.where(gains, array(bill, "medicaid_cost").astype(float), 0)
         return {
             "gains": gains,
+            "other_changes": changed & ~gains,
             "cost": cost,
             "federal_cost": cost * array(bill, "medicaid_federal_share"),
             "after": array(bill, "used_aca_ptc", "tax_unit").astype(float),
@@ -281,7 +292,7 @@ def current_law(sim, done):
 def everyone(sim, done):
     """The bill with everyone under 26 enrolled."""
     base = done["current_law"]
-    cost, shares, after = enrollment(
+    cost, shares, after, older = enrollment(
         sim,
         done["lookback"],
         base["age"] < A.AGE_LIMIT,
@@ -289,7 +300,9 @@ def everyone(sim, done):
         base["medicaid_cost_if_enrolled"],
         base[PARENT_RULE],
     )
-    return {"cost": cost, "after": after} | {f"share_{k}": v for k, v in shares.items()}
+    return {"cost": cost, "after": after, "older": older} | {
+        f"share_{k}": v for k, v in shares.items()
+    }
 
 
 def parents(sim, done):
@@ -391,6 +404,8 @@ def parent_table(done):
                 "medicaid_cost": (weight * gain["cost"])[person].sum(),
                 "federal_cost": (weight * gain["federal_cost"])[person].sum(),
                 "further_ptc_loss": lost[unit].sum(),
+                "other_older_changes": weight[person & gain["other_changes"]].sum(),
+                "older_changes_in_main_case": weight[person & done["everyone"]["older"]].sum(),
             }
         )
     return pd.DataFrame(rows)
@@ -414,7 +429,14 @@ def estimate(sim, survey):
 
 def run_stamp(spec) -> str:
     """What the saved arrays depend on."""
-    versions = ("policyengine", "policyengine-us", "policyengine-core")
+    versions = (
+        "policyengine",
+        "policyengine-us",
+        "policyengine-core",
+        "numpy",
+        "pandas",
+        "microdf-python",
+    )
     record = {
         "year": Y,
         "code_version": code_version(),
@@ -428,7 +450,7 @@ def run_stamp(spec) -> str:
 def save_stage(name: str, arrays: dict, stamp: str) -> None:
     """Write the whole file, then give it its name, so a stopped run leaves no partial stage."""
     path = results_dir() / f"stage_{name}.npz"
-    part = path.with_suffix(".part")
+    part = path.with_suffix(f".{os.getpid()}.part")
     with open(part, "wb") as file:
         np.savez_compressed(file, stamp=np.array(stamp), **arrays)
         file.flush()
@@ -441,10 +463,14 @@ def load_stage(name: str, stamp: str) -> dict | None:
     path = results_dir() / f"stage_{name}.npz"
     if not path.is_file() or "+uncommitted" in stamp:
         return None
-    with np.load(path, allow_pickle=False) as saved:
-        if str(saved["stamp"]) != stamp:
-            return None
-        return {key: saved[key] for key in saved.files if key != "stamp"}
+    try:
+        with np.load(path, allow_pickle=False) as saved:
+            if str(saved["stamp"]) != stamp:
+                return None
+            return {key: saved[key] for key in saved.files if key != "stamp"}
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error) as error:
+        log(f"{name}: saved file cannot be read ({type(error).__name__}), so the stage runs again")
+        return None
 
 
 def run_stage(name: str) -> None:
@@ -479,6 +505,7 @@ def main(argv=()):
         raise SystemExit("National inputs cannot run in CI.")
     if argv:
         return run_stage(*argv)
+    guard_memory()
     started = time.monotonic()
     stamp = run_stamp(certified_dataset())
     if "+uncommitted" in stamp:

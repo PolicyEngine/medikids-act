@@ -109,6 +109,21 @@ def test_saved_stages_need_the_same_committed_code_and_data(tmp_path, monkeypatc
     assert [path.name for path in tmp_path.iterdir()] == ["stage_current_law.npz"]
     pipeline.save_stage("current_law", arrays, "a+uncommitted")
     assert pipeline.load_stage("current_law", "a+uncommitted") is None
+    pipeline.save_stage("current_law", arrays, "a")
+    path = tmp_path / "stage_current_law.npz"
+    path.write_bytes(path.read_bytes()[:200])
+    assert pipeline.load_stage("current_law", "a") is None
+
+
+def test_an_unknown_code_version_stops_the_run(monkeypatch):
+    for broken in ("rev-parse", "status"):
+
+        def run(command, broken=broken, **kwargs):
+            return SimpleNamespace(returncode=int(broken in command), stdout="abc\n")
+
+        monkeypatch.setattr(pipeline.subprocess, "run", run)
+        with pytest.raises(SystemExit, match="code version is unknown"):
+            pipeline.code_version()
 
 
 def test_a_restart_skips_saved_stages_and_a_failed_stage_stops_the_run(tmp_path, monkeypatch):
@@ -143,18 +158,25 @@ def test_covering_a_child_can_admit_the_parent_and_is_counted_apart():
     from policyengine_us import Microsimulation
     from policyengine_us.data.dataset_schema import USSingleYearDataset
 
-    # Utah covers low-income adults, and does not cover undocumented children.
-    ids = [11, 12, 21]
+    # Utah covers low-income adults, and does not cover undocumented children. Neither
+    # does Virginia, whose 24-year-old was in the parent group under the 2025 plan.
+    ids = [11, 12, 21, 31, 32]
     people = pd.DataFrame(
         {
             "person_id": ids,
             "person_marital_unit_id": ids,
-            "age": [45, 10, 45],
-            "parent_1_id": [0, 11, 0],
-            "employment_income_before_lsr": [20_000, 0, 12_000],
-            "immigration_status_str": ["CITIZEN", "UNDOCUMENTED", "CITIZEN"],
+            "age": [45, 10, 45, 24, 3],
+            "parent_1_id": [0, 11, 0, 0, 31],
+            "employment_income_before_lsr": [20_000, 0, 12_000, 7_500, 0],
+            "immigration_status_str": [
+                "CITIZEN",
+                "UNDOCUMENTED",
+                "CITIZEN",
+                "CITIZEN",
+                "UNDOCUMENTED",
+            ],
             "takes_up_medicaid_if_eligible": True,
-            "NOW_COV": [2, 2, 2],
+            "NOW_COV": 2,
             "CAID": 2,
             "MCARE": 2,
             "MIL": 2,
@@ -163,10 +185,10 @@ def test_covering_a_child_can_admit_the_parent_and_is_counted_apart():
     )
     groups = {}
     for entity in ("household", "spm_unit", "family", "tax_unit"):
-        people[f"person_{entity}_id"] = [1, 1, 2]
-        groups[entity] = pd.DataFrame({f"{entity}_id": [1, 2]})
-    groups["household"]["household_weight"] = [10.0, 5.0]
-    groups["household"]["state_code"] = "UT"
+        people[f"person_{entity}_id"] = [1, 1, 2, 3, 3]
+        groups[entity] = pd.DataFrame({f"{entity}_id": [1, 2, 3]})
+    groups["household"]["household_weight"] = [10.0, 5.0, 4.0]
+    groups["household"]["state_code"] = ["UT", "UT", "VA"]
     data = USSingleYearDataset(
         time_period=2024,
         person=people,
@@ -175,11 +197,16 @@ def test_covering_a_child_can_admit_the_parent_and_is_counted_apart():
     )
     sim = Microsimulation(dataset=data, dataset_end_year=YEAR)
     done = pipeline.run_stages(sim, pipeline.coverage_flags(sim))
-    assert done["current_law"][pipeline.PARENT_RULE].tolist() == [False, True, True]
-    assert done["parents"]["gains"].tolist() == [True, False, False]
+    assert done["current_law"][pipeline.PARENT_RULE].tolist() == [False, True, True, False, True]
+    assert done["parents"]["gains"].tolist() == [True, False, False, False, False]
+    # The young parent counts as an adult-group member, as when the child is covered.
+    assert done["everyone"]["share_primary"][3] == pytest.approx(0.9)
+    assert not done["everyone"]["older"].any() and not done["parents"]["other_changes"].any()
     inputs = pipeline.combine(done)
     weight = done["current_law"]["person_weight"]
-    assert inputs[inputs.state == "US"].new_enrollees.sum() == pytest.approx(weight[1])
+    assert inputs[inputs.state == "US"].new_enrollees.sum() == pytest.approx(
+        weight[[1, 3, 4]].sum()
+    )
     table = pipeline.parent_table(done).set_index("state")
     assert table.loc["US"].equals(table.loc["UT"])
     assert table.loc["US", "parents_gaining"] == pytest.approx(weight[0])
