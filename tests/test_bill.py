@@ -35,6 +35,9 @@ def test_eligibility_alone_does_not_touch_the_premium_tax_credit(current_law, bi
     assert bill_nobody.tax_unit("aca_ptc")["tx_marketplace"] == pytest.approx(
         current_law.tax_unit("aca_ptc")["tx_marketplace"]
     )
+    assert bill_nobody.tax_unit("used_aca_ptc")["tx_marketplace"] == pytest.approx(
+        current_law.tax_unit("used_aca_ptc")["tx_marketplace"]
+    )
     assert bill_nobody.person("medicaid_enrolled")["tx_marketplace.child"] is False
 
 
@@ -93,6 +96,10 @@ def test_everyone_under_26_can_enroll_and_nobody_older_is_added(current_law, bil
 
 def test_enrolling_takes_a_child_out_of_the_marketplace(current_law, bill_everyone):
     assert bill_everyone.person("pays_aca_premium")["tx_marketplace.child"] is False
+    assert (
+        bill_everyone.tax_unit("used_aca_ptc")["tx_marketplace"]
+        < current_law.tax_unit("used_aca_ptc")["tx_marketplace"]
+    )
     assert (
         bill_everyone.tax_unit("aca_ptc")["tx_marketplace"]
         <= current_law.tax_unit("aca_ptc")["tx_marketplace"]

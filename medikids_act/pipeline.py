@@ -112,8 +112,6 @@ def experiment(sim, name, reform=None):
         yield branch
     finally:
         sim.branches.pop(name, None)
-        del branch
-        gc.collect()
 
 
 def lookback(sim):
@@ -154,7 +152,7 @@ def federal_taxes(sim):
     return income, payroll
 
 
-def wage_changes(sim, unit, eligible, increment=A.WAGE_INCREMENT):
+def wage_changes(sim, unit, eligible, weights, increment=A.WAGE_INCREMENT):
     from policyengine_core.periods import period
     from policyengine_us.variables.household.demographic.person._parent_links import (
         co_resident_parent_indices,
@@ -164,6 +162,8 @@ def wage_changes(sim, unit, eligible, increment=A.WAGE_INCREMENT):
     wages = array(sim, "employment_income")
     parent = wage_parents(*parents, wages, eligible)
     child = parent >= 0
+    if eligible.any() and not child.any():
+        raise ValueError("no co-resident parent links for anyone under 26 with employer coverage")
     counts = np.bincount(parent[child], minlength=wages.size)
     income, payroll = federal_taxes(sim)
     with experiment(sim, "parent_raise") as raised:
@@ -173,8 +173,8 @@ def wage_changes(sim, unit, eligible, increment=A.WAGE_INCREMENT):
     # who file separately. A child without a linked parent gets no increment.
     return (
         child,
-        allocate(after_income - income, unit[parent], child),
-        allocate(after_payroll - payroll, unit[parent], child),
+        allocate(after_income - income, unit[parent], child, weights),
+        allocate(after_payroll - payroll, unit[parent], child, weights),
     )
 
 
@@ -214,7 +214,11 @@ def estimate(sim, survey):
     weight = array(sim, "person_weight").astype(float)
     young = age < A.AGE_LIMIT
     unit = sim.populations["tax_unit"].members_entity_id
+    weights = weight, array(sim, "tax_unit_weight", "tax_unit").astype(float)
     flags = lookback(sim)
+    # The branch and its populations reference each other. Collect only
+    # after the helper returns, when its context manager has released it.
+    gc.collect()
     log("lookback complete")
     baseline = {name: array(sim, name) for name in COV.ENGINE_INPUTS}
     coverage, _ = COV.classify(
@@ -228,10 +232,12 @@ def estimate(sim, survey):
     new = young & ~enrolled
     before = array(sim, "used_aca_ptc", "tax_unit").astype(float)
     cost, shares, after = enrollment(sim, flags, young, enrolled)
-    ptc = credit_loss(before, after, unit, new, baseline["person_receives_aca"])
+    gc.collect()
+    ptc = credit_loss(before, after, unit, new, baseline["person_receives_aca"], weights)
     log("enrollment and credits complete")
     dropped = dropped_prices(sim, esi, new)
-    wage_child, income_tax, payroll_tax = wage_changes(sim, unit, young & esi)
+    gc.collect()
+    wage_child, income_tax, payroll_tax = wage_changes(sim, unit, young & esi, weights)
     log("employer coverage and wages complete")
     return aggregate(
         age=age,
@@ -244,6 +250,7 @@ def estimate(sim, survey):
         dropped=dropped,
         shares=shares,
         ptc=ptc,
+        esi=esi,
         wage_child=wage_child,
         income_tax=income_tax,
         payroll_tax=payroll_tax,

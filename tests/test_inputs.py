@@ -22,6 +22,18 @@ def test_tax_unit_amounts_are_counted_once():
         allocate(amounts, unit, unit == 1)
 
 
+def test_weighted_allocation_reconciles_to_the_tax_unit():
+    unit = np.array([0, 0, 0, 1])
+    recipients = np.array([True, False, True, True])
+    people = np.array([2.0, 4.0, 3.0, 0.0])
+    units = np.array([4.0, 0.0])
+    amounts = np.array([15.0, 8.0])
+    result = allocate(amounts, unit, recipients, (people, units))
+    assert result[0] == result[2]
+    assert result[1] == result[3] == 0
+    assert np.dot(result, people) == np.dot(amounts, units)
+
+
 def test_linked_parent_can_file_separately_and_siblings_share_the_tax_change():
     wages = np.array([10, 20, 0, 0, 0, 0, 0])
     first = np.array([-1, -1, 0, 1, -1, -1, 0])
@@ -57,6 +69,7 @@ def test_age_boundaries_conserve_people_and_national_means_weight_enrollees():
         dropped=cost,
         shares={reading: np.where(new, 1, 0.5) for reading in READINGS},
         ptc=zero,
+        esi=new,
         wage_child=new,
         income_tax=zero,
         payroll_tax=zero,
@@ -94,14 +107,15 @@ def test_zero_reform_gives_zero_change(engine):
         np.testing.assert_array_equal(pipeline.federal_taxes(sim), pipeline.federal_taxes(same))
     unit = sim.populations["tax_unit"].members_entity_id
     eligible = engine.all_people("has_esi") & (engine.all_people("age") < 26)
-    child, income, payroll = pipeline.wage_changes(sim, unit, eligible, increment=0)
+    weights = np.ones(unit.size), np.ones(sim.populations["tax_unit"].count)
+    child, income, payroll = pipeline.wage_changes(sim, unit, eligible, weights, increment=0)
     assert child.any() and not income.any() and not payroll.any()
 
 
 def test_pipeline_on_synthetic_families(engine):
     sim = engine.sim
     n = len(engine.order)
-    sim.set_input("person_weight", Y, np.ones(n))
+    sim.set_input("household_weight", Y, np.ones(sim.populations["household"].count))
     survey = {name: np.zeros(n, dtype=bool) for name in cov.SURVEY_INPUTS}
     survey["interview_items_present"][:] = True
     result = pipeline.estimate(sim, survey)

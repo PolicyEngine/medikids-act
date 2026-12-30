@@ -17,30 +17,38 @@ def wage_parents(first, second, wages, eligible):
     return np.where(eligible, np.where(prefer_second, second, first), -1)
 
 
-def allocate(amount, unit, recipients):
+def allocate(amount, unit, recipients, weights=None):
     """Split a tax-unit amount equally among the selected people assigned to it.
 
     For the wage experiment, unit is the *parent's* tax unit, even if a child
     files separately. A unit with no recipients cannot contribute a change.
     """
     amount = np.asarray(amount, dtype=float)
-    count = np.bincount(unit[recipients], minlength=amount.size)
-    if np.any(amount[count == 0] != 0):
+    # The default engine weights coincide within a household. When supplied
+    # weights differ, divide the weighted change by the recipient population.
+    target = unit[recipients]
+    selected_weight = None
+    if weights is not None:
+        person_weight, unit_weight = weights
+        amount = amount * unit_weight
+        selected_weight = person_weight[recipients]
+    population = np.bincount(target, weights=selected_weight, minlength=amount.size)
+    if np.any(amount[population == 0] != 0):
         raise ValueError("unallocated tax-unit change")
     result = np.zeros(unit.size)
-    target = unit[recipients]
-    result[recipients] = amount[target] / count[target]
+    per_person = np.divide(amount, population, out=np.zeros_like(amount), where=population > 0)
+    result[recipients] = per_person[target]
     return result
 
 
-def credit_loss(before, after, unit, new, receives):
+def credit_loss(before, after, unit, new, receives, weights=None):
     """Count the loss once, even if the tax unit has several young recipients."""
     lost = before - after
     # A supplied premium or a change in take-up may affect a unit without
     # a flagged young recipient. Assign that change to its new enrollees.
     flagged = new & receives
     has_flag = np.bincount(unit[flagged], minlength=lost.size) > 0
-    return allocate(lost, unit, flagged | (new & ~has_flag[unit]))
+    return allocate(lost, unit, flagged | (new & ~has_flag[unit]), weights)
 
 
 def check_shares(shares, outside):
@@ -64,6 +72,7 @@ def aggregate(
     dropped,
     shares,
     ptc,
+    esi,
     wage_child,
     income_tax,
     payroll_tax,
@@ -99,6 +108,7 @@ def aggregate(
         "new_cost_esi_kept": total(cost * new),
         "new_cost_esi_dropped": total(dropped * new),
         "ptc_loss": total(ptc),
+        "people_with_esi": total(esi),
         "esi_children_with_parent": total(wage_child),
         "income_tax_change": total(income_tax),
         "payroll_tax_change": total(payroll_tax),
@@ -119,7 +129,9 @@ def aggregate(
     # Leave undefined means empty. Divide after aggregation so the national
     # means weight people or dollars, rather than giving each state one vote.
     for reading in shares:
-        result[f"federal_share_{reading}"] = result[f"federal_cost_{reading}"] / result.medicaid_cost
+        result[f"federal_share_{reading}"] = (
+            result[f"federal_cost_{reading}"] / result.medicaid_cost
+        )
     for treatment in ("esi_kept", "esi_dropped"):
         result[f"cost_per_new_enrollee_{treatment}"] = (
             result[f"new_cost_{treatment}"] / result.new_enrollees
