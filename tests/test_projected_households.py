@@ -185,6 +185,8 @@ def test_stage_lengths_match_prior_stages(tmp_path, monkeypatch, stages, key):
         ("parents", "federal_cost", np.array([0, np.nan, 0, 0])),
         ("current_law", "used_aca_ptc", np.array([30, np.inf, 5])),
         ("dropped", "price", np.ones(4, bool)),
+        ("parents", "cost", np.array(["0", "1", "0", "0"])),
+        ("parents", "federal_cost", np.array([0, complex(np.nan), 0, 0])),
     ],
 )
 def test_masks_must_be_boolean_and_amounts_finite(tmp_path, monkeypatch, stages, stage, key, value):
@@ -193,6 +195,20 @@ def test_masks_must_be_boolean_and_amounts_finite(tmp_path, monkeypatch, stages,
     assert pipeline.load_stage(stage, "a") is not None
     pipeline.save_stage(stage, stages[stage] | {key: value}, "a")
     assert pipeline.load_stage(stage, "a") is None
+
+
+def test_a_new_stage_of_another_size_says_to_start_again(stages):
+    survey = {key: value[:3] for key, value in stages["survey"].items()}
+    with pytest.raises(ValueError, match=r"people.* delete the stage_\*\.npz files"):
+        pipeline.validate_stage("lookback", stages["lookback"], {"survey": survey})
+
+
+def test_a_child_already_on_medicaid_leaves_the_credit_change_to_the_record(stages):
+    stages["current_law"]["medicaid_enrolled"] = np.array([True, False, False, False])
+    record = {}
+    table = pipeline.combine(stages, record)
+    assert table[table.state == "US"].ptc_loss.sum() == 0
+    assert record["unassigned_ptc_loss"] == (30 - 20) * 2 + (15 - 10) * 3 + (5 - 7) * 4
 
 
 def test_a_credit_total_that_is_off_by_dollars_is_rejected(monkeypatch, stages):

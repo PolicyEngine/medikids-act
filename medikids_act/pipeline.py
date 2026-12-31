@@ -485,6 +485,8 @@ FLAGS = {
     "other_changes",
     "wage_child",
 }
+TEXT = {"state", "skipped"}
+START_AGAIN = "An earlier saved stage may be damaged: delete the stage_*.npz files and start again."
 
 
 def validate_stage(name, arrays, done):
@@ -497,19 +499,19 @@ def validate_stage(name, arrays, done):
     if set(arrays) != required or any(value.ndim != 1 for value in arrays.values()):
         raise ValueError("unexpected stage fields or dimensions")
     for key, value in arrays.items():
-        finite = value.dtype.kind != "f" or np.isfinite(value).all()
-        if (value.dtype.kind == "b") != (key in FLAGS) or not finite:
+        kinds = "b" if key in FLAGS else "U" if key in TEXT else "iuf"
+        if value.dtype.kind not in kinds or (kinds == "iuf" and not np.isfinite(value).all()):
             raise ValueError(f"unexpected values in {key}")
     size = arrays[people[0]].size
     if "survey" in done:
         size = done["survey"]["interview_items_present"].size
     if not size or any(arrays[key].size != size for key in people):
-        raise ValueError("wrong number of people")
+        raise ValueError(f"wrong number of people. {START_AGAIN}")
     if units:
         base = done.get("current_law", arrays)
         count = base["tax_unit_weight"].size if "tax_unit_weight" in base else arrays["after"].size
         if not count or count > size or any(arrays[key].size != count for key in units):
-            raise ValueError("wrong number of tax units")
+            raise ValueError(f"wrong number of tax units. {START_AGAIN}")
         if name == "current_law":
             unit = arrays["tax_unit"]
             if unit.dtype.kind not in "iu" or unit.min() < 0 or unit.max() != count - 1:
@@ -569,10 +571,7 @@ def load_or_run_stage(name, stamp, done):
             return arrays
         if run_stamp(certified_dataset()) != stamp:
             break
-    raise SystemExit(
-        f"stage {name} has no usable result for this code and data. An earlier saved stage "
-        "may be damaged: delete the stage_*.npz files and start again."
-    )
+    raise SystemExit(f"stage {name} has no usable result for this code and data. {START_AGAIN}")
 
 
 def run_stage(name: str) -> None:
