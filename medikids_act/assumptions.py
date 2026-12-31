@@ -2,6 +2,7 @@
 
 YEAR = 2030
 WAGE_INCREMENT = 1_000
+READINGS = ("primary", "strict_v5", "adult_group_100", "adult_group_regular")
 
 # Section 1902(a)(10)(A)(i)(X) as the bill would add it: "individuals who have
 # not attained 26 years of age".

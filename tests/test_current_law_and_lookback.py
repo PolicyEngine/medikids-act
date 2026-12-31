@@ -69,8 +69,38 @@ def test_current_law_share_matches_the_engine_for_everyone_else(engine, current_
         engine.person("medicaid_federal_share"),
     )
     for person in ours:
-        if person not in (FOSTER_YOUTH, WISCONSIN_WAIVER_ADULT):
+        if person not in (FOSTER_YOUTH, "ca_overlap.adult", WISCONSIN_WAIVER_ADULT):
             assert ours[person] == pytest.approx(theirs[person])
+
+
+def test_foster_group_takes_priority_over_expansion(current_law, lookback):
+    person = "ca_overlap.adult"
+    for run in (current_law, lookback):
+        assert run.person("ca_ffyp_eligible")[person]
+        assert run.person("medicaid_category")[person] == "ADULT"
+        assert not run.person("medikids_in_aca_adult_group")[person]
+    assert not current_law.person("medikids_lookback_adult_group")[person]
+    assert current_law.person("medicaid_federal_share")[person] == 0.5
+
+
+def test_lookback_uses_monthly_expansion_limit(engine, monkeypatch):
+    import numpy as np
+    from policyengine_us.variables.gov.hhs.medicaid.income import medicaid_income_level
+
+    from medikids_act import pipeline
+
+    # DC covers both adults. 16,020 * 1.38 / 12 = 1,842.30, rounded up to 1,843.
+    monkeypatch.setattr(
+        medicaid_income_level, "fpg", lambda size, *args: np.full(size.shape, 16_020)
+    )
+    with pipeline.experiment(engine.sim, "boundary") as sim:
+        dc = [i for i, name in enumerate(engine.order) if name.startswith("dc_adult")]
+        income = np.zeros(len(engine.order))
+        income[dc] = [1_843 * 12, 1_843 * 12 + 1]
+        sim.set_input("medicaid_income_level", Y, income / 16_020)
+        flags = pipeline.lookback(sim)
+    assert flags["medikids_lookback_eligible"][dc].tolist() == [True, True]
+    assert flags["medikids_lookback_adult_group"][dc].tolist() == [True, False]
 
 
 def test_former_foster_youth_draw_the_regular_match(engine, current_law):

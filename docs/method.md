@@ -8,11 +8,11 @@ We treat the bill as in force throughout calendar 2030. The single enrollment as
 
 The [PyPI release](https://pypi.org/pypi/policyengine/6.31.6/json) of `policyengine[us]` 6.31.6 pins `policyengine-us` 2.230.2 and `policyengine-core` 3.49.22. The managed US simulation projects the certified `microcosm_us_2024` dataset (build `populace-us-2024-3b3de63-5f8ee819d241-20261216T170247Z`) through 2030. We use its projected person weights directly. This carries forward the underlying age mix, so the inputs need not match an independent age-specific population projection.
 
-The [pipeline](../medikids_act/pipeline.py) starts each comparison from the same baseline. Only the wage calculation changes income. The [structural reforms](../medikids_act/reform.py) reuse the engine's eligibility and take-up formulas. Comparing the published [2.2.2](https://pypi.org/project/policyengine-us/2.2.2/) and [2.230.2 wheels](https://pypi.org/project/policyengine-us/2.230.2/) shows changes in all three variables the bill overrides.
+The [pipeline](../medikids_act/pipeline.py) starts each comparison from the same baseline. Only the wage calculation changes income. The [structural reforms](../medikids_act/reform.py) reuse the engine's eligibility and take-up formulas. Comparing the published [2.2.2](https://pypi.org/project/policyengine-us/2.2.2/) and [2.230.2 wheels](https://pypi.org/project/policyengine-us/2.230.2/) shows changes in three variables the bill overrides.
 
 - `is_medicaid_eligible` now incorporates state-funded Rhode Island postpartum coverage and a person-specific community engagement start test.
-- `medicaid_enrolled` now preserves Rhode Island postpartum CHIP in preference to Medicaid when applicable. We preserve current-law take-up outside the new enrollment group.
-- `medicaid_federal_share` now tests federal immigration eligibility. Our match test uses the same federal variable, including the lawfully residing option. California former foster youth and Wisconsin waiver adults still draw the regular match in our implementation.
+- `medicaid_enrolled` now preserves Rhode Island postpartum CHIP in preference to Medicaid when applicable. We end that continuation for people who enroll through the new group and preserve current-law take-up for everyone else.
+- `medicaid_federal_share` now tests federal immigration eligibility. Our match test uses the same federal variable, including the lawfully residing option. California former foster youth take priority over the adult group in both years and draw the regular match, as do Wisconsin waiver adults. The adult group uses the engine's monthly income test at 138 percent of the poverty line, even where a State covered adults above that limit.
 
 ## The bill in the model
 
@@ -91,8 +91,9 @@ The engine has no uninsured variable. We use its modeled enrollments and intervi
 1. Medicaid (modeled enrollment)
 2. Separate CHIP (modeled enrollment)
 3. Basic Health Program (modeled enrollment)
-4. Employer (reported at the interview)
-5. Marketplace (the engine's credit flag, `person_receives_aca`, or reported at the interview)
+4. Other coverage for modeled Medicare enrollees, even if the interview reports no coverage
+5. Employer (reported at the interview)
+6. Marketplace (the engine's credit flag, `person_receives_aca`, or reported at the interview)
 
 **Step 2, whoever is left:**
 
@@ -114,6 +115,8 @@ The everyone calculation retains employer coverage. We multiply each person's co
 ## Credits and taxes
 
 For each tax unit, subtract the reform's `used_aca_ptc` from the baseline amount. This is the credit actually received after take-up and the selected-plan premium cap. Keep the adults aged 26 and over in the calculation. Divide the signed loss equally among newly enrolling members flagged by `person_receives_aca` at baseline. If no such member is flagged, divide among the unit's new enrollees. This assigns the joint change once, even when children span age groups. A cell's per-person loss divides by everyone in that cell. We also report loss per new enrollee. This is an attribution of a joint change, since premium caps and family rating can make the loss differ from the sum of separate enrollments.
+
+For tax units with nobody under 26, the run record gives the weighted signed loss as `older_only_ptc_loss`. Add this remainder to the national inputs to recover the credit loss with the parent rule held fixed. The parent table compares enrollment and credits directly between the two bill cases. Add its `further_ptc_loss` to get the loss with the rule free to respond.
 
 In a separate current-law calculation, add $1,000 to annual `employment_income` for each person under 26 with `has_esi` and a linked co-resident parent. Use the higher-wage linked parent, breaking ties with the first link. A parent receives all their children's increments together. No wage change is assigned for a missing parent link. Employer coverage need not come from the linked parent's job. This is a wage sensitivity, with no assumed amount of employer savings.
 

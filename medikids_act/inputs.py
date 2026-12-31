@@ -41,18 +41,26 @@ def allocate(amount, unit, recipients, weights=None):
     return result
 
 
-def credit_loss(before, after, unit, new, receives, weights=None):
-    """Count the loss once, even if the tax unit has several young recipients."""
+def credit_loss(before, after, unit, new, receives, weights=None, *, young):
+    """Return per-person losses and the weighted loss in older-only tax units."""
     lost = before - after
+    older_only = np.bincount(unit[young], minlength=lost.size) == 0
+    remainder = lost[older_only]
+    if weights is not None:
+        remainder = remainder * weights[1][older_only]
     # A supplied premium or a change in take-up may affect a unit without
     # a flagged young recipient. Assign that change to its new enrollees.
     flagged = new & receives
     has_flag = np.bincount(unit[flagged], minlength=lost.size) > 0
-    return allocate(lost, unit, flagged | (new & ~has_flag[unit]), weights)
+    recipients = flagged | (new & ~has_flag[unit])
+    assigned = allocate(np.where(older_only, 0, lost), unit, recipients, weights)
+    return assigned, float(remainder.sum())
 
 
 def check_shares(shares, outside):
     """The strict payment-bar alternative alone may deny the full outside-plan match."""
+    if set(shares) != set(A.READINGS):
+        raise ValueError("expected federal shares for all four match readings")
     for reading, rate in shares.items():
         if not ((rate >= 0) & (rate <= 1)).all():
             raise ValueError(f"invalid federal share under {reading}")

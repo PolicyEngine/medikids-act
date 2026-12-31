@@ -17,8 +17,14 @@ from policyengine_us.model_api import *
 from policyengine_us.variables.gov.hhs.medicaid.eligibility.is_medicaid_eligible import (
     is_medicaid_eligible as _engine_is_medicaid_eligible,
 )
+from policyengine_us.variables.gov.hhs.medicaid.income.medicaid_income_level import (
+    medicaid_income_eligible,
+)
 from policyengine_us.variables.gov.hhs.medicaid.medicaid_enrolled import (
     medicaid_enrolled as _engine_medicaid_enrolled,
+)
+from policyengine_us.variables.gov.states.ri.eohhs.medicaid.ri_chip_postpartum_eligible import (
+    ri_chip_postpartum_eligible as _engine_ri_chip_postpartum_eligible,
 )
 
 from medikids_act import assumptions as A
@@ -124,10 +130,9 @@ class medikids_in_aca_adult_group(Variable):
         "poverty line through a section 1115 waiver, which the engine also puts in its "
         "ADULT category (income limit 100 percent of the poverty line); those adults are "
         "matched at the state's regular rate. A state whose adult income limit is below "
-        "the ACA group's 138 percent is therefore treated as covering adults by waiver. The "
-        "variable applies no income cap of its own: in the reporting year no state's adult "
-        "limit exceeds 138 percent, and the lookback caps the group at "
-        "138 percent in lookback_inputs, because DC's 2025 limit was higher."
+        "the ACA group's 138 percent is therefore treated as covering adults by waiver. "
+        "The engine's monthly financial test caps the group at 138 percent even where "
+        "the state limit was higher, as in DC in 2025. Former foster youth take priority."
     )
     reference = (
         "https://www.law.cornell.edu/uscode/text/42/1396d#y",
@@ -142,7 +147,11 @@ class medikids_in_aca_adult_group(Variable):
         state = person.household("state_code", period)
         limits = parameters(period).gov.hhs.medicaid.eligibility.categories.adult.income_limit
         aca_state = limits[state] >= A.ADULT_GROUP_INCOME_LIMIT - 1e-9
-        return (category == category.possible_values.ADULT) & aca_state
+        within_limit = medicaid_income_eligible(
+            person, period, parameters, A.ADULT_GROUP_INCOME_LIMIT
+        )
+        adult = category == category.possible_values.ADULT
+        return adult & aca_state & within_limit & ~person("ca_ffyp_eligible", period)
 
 
 class medikids_enrolls(Variable):
@@ -225,7 +234,7 @@ def _current_law_share(person, period, parameters):
 #     adult group, the expansion rate no longer reaches them and they draw the
 #     state's regular rate. It uses the same adult-group flag, with the same
 #     limit.
-READINGS = ("primary", "strict_v5", "adult_group_100", "adult_group_regular")
+READINGS = A.READINGS
 
 
 def _bill_share(person, period, parameters, reading="primary"):
@@ -298,6 +307,21 @@ class is_medicaid_eligible(Variable):
     def formula(person, period, parameters):
         existing = person("medikids_existing_group_eligible", period)
         return existing | person("medikids_under_26", period)
+
+
+class ri_chip_postpartum_eligible(Variable):
+    value_type = bool
+    entity = Person
+    label = "Eligible for Rhode Island postpartum CHIP continuation"
+    definition_period = MONTH
+    defined_for = StateCode.RI
+    reference = _engine_ri_chip_postpartum_eligible.reference
+
+    def formula(person, period, parameters):
+        retained = _engine_ri_chip_postpartum_eligible.formula(person, period, parameters)
+        year = period.this_year
+        chosen = person("medikids_under_26", year) & person("medikids_enrolls", year)
+        return retained & ~chosen
 
 
 class medicaid_enrolled(Variable):
@@ -379,6 +403,7 @@ def medikids_reform() -> type[Reform]:
             for reading in READINGS[1:]:
                 self.update_variable(_share_variable(f"medikids_federal_share_{reading}", reading))
             self.update_variable(is_medicaid_eligible)
+            self.update_variable(ri_chip_postpartum_eligible)
             self.update_variable(medicaid_enrolled)
             self.modify_parameters(_apply_bill_parameters)
 
@@ -436,22 +461,13 @@ class medikids_lookback_title_xix_eligible(Variable):
         return _matched_under_current_law(person, period)
 
 
-def lookback_inputs(eligible, in_aca_adult_group, income_level) -> dict[str, np.ndarray]:
-    """The two inputs the bill's match rates read, from the lookback run's outputs.
-
-    ``eligible`` is ``medikids_lookback_title_xix_eligible``,
-    ``in_aca_adult_group`` is ``medikids_in_aca_adult_group`` (the engine's
-    ADULT category outside waiver states) and ``income_level``
-    ``medicaid_income_level``, all from a simulation under ``lookback_reform``.
-    A person counts as in the ACA adult group only up to that group's income
-    limit: the expansion match does not reach people a state covered above it.
-    """
+def lookback_inputs(eligible, in_aca_adult_group) -> dict[str, np.ndarray]:
+    """The two inputs the bill's match rates read from the lookback run."""
     eligible = np.asarray(eligible, dtype=bool)
     in_aca_adult_group = np.asarray(in_aca_adult_group, dtype=bool)
-    in_income_range = np.asarray(income_level, dtype=float) <= A.ADULT_GROUP_INCOME_LIMIT
     return {
         "medikids_lookback_eligible": eligible,
-        "medikids_lookback_adult_group": eligible & in_aca_adult_group & in_income_range,
+        "medikids_lookback_adult_group": eligible & in_aca_adult_group,
     }
 
 

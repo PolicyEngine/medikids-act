@@ -38,9 +38,11 @@ From the repository root with Python 3.13 and uv, run the following command on a
 MEDIKIDS_ALLOW_DOWNLOAD=1 uv run python -m medikids_act.pipeline
 ```
 
-The command allows PolicyEngine to fetch the certified file into `data/` if needed. Omit the environment variable to require an existing file with the expected hash. One managed population supplies all comparisons. Allow roughly 16–32 GB of memory and 15–45 minutes on a modern workstation, excluding setup and download. These are planning estimates pending a national run. The process logs elapsed time and peak memory. Set `MEDIKIDS_MAX_RSS_GB` to stop above a chosen limit.
+The command allows PolicyEngine to fetch the certified file into `data/` if needed. Omit the environment variable to require an existing file with the expected hash. One managed population supplies all comparisons. Plan for 48–64 GB of memory and roughly 15–45 minutes on a modern workstation, excluding setup and download. The national run used about 22 GB of resident memory and 40 GB including compressed memory.
 
-The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop: stages saved by the same commit, data file and package versions are skipped. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. Keep both files out of version control.
+Each process logs elapsed time and peak resident memory (RSS). Set `MEDIKIDS_MAX_RSS_GB` to have each process poll its own peak RSS once a second and stop if it exceeds the limit. The guard misses compressed memory and does not sum memory across processes.
+
+The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop. It reuses validated stages with the same name, commit, data file and package versions. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. It records the signed credit loss for tax units with nobody under 26 as `older_only_ptc_loss`. Keep these files out of version control.
 
 ## Tests
 

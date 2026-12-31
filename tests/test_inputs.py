@@ -15,9 +15,11 @@ def test_tax_unit_amounts_are_counted_once():
     new = np.array([False, True, True, True, True])
     receives = np.array([True, True, False, True, True])
     amounts = np.array([60.0, 90.0])
-    loss = credit_loss(amounts, np.zeros(2), unit, new, receives)
+    loss, remainder = credit_loss(amounts, np.zeros(2), unit, new, receives, young=new)
     assert loss.tolist() == [0, 60, 0, 45, 45]
-    assert not credit_loss(amounts, amounts, unit, new, receives).any()
+    assert remainder == 0
+    unchanged, remainder = credit_loss(amounts, amounts, unit, new, receives, young=new)
+    assert not unchanged.any() and remainder == 0
     with pytest.raises(ValueError, match="unallocated"):
         allocate(amounts, unit, unit == 1)
 
@@ -34,6 +36,25 @@ def test_weighted_allocation_reconciles_to_the_tax_unit():
     assert np.dot(result, people) == np.dot(amounts, units)
 
 
+def test_credit_falls_back_to_new_enrollees_without_flags():
+    unit = np.array([0, 0, 0])
+    new = np.array([False, True, True])
+    weights = np.array([1, 2, 3]), np.array([4])
+    loss, remainder = credit_loss(
+        np.array([25]), np.array([10]), unit, new, np.zeros(3, bool), weights, young=new
+    )
+    # The siblings share (25 - 10) * 4 over 2 + 3 people.
+    assert loss.tolist() == [0, 12, 12]
+    assert remainder == 0
+
+
+def test_first_parent_wins_equal_wages():
+    first = np.array([-1, -1, 1, 0])
+    second = np.array([-1, -1, 0, 1])
+    wages = np.array([30_000, 30_000, 0, 0])
+    assert wage_parents(first, second, wages, first >= 0).tolist() == [-1, -1, 1, 0]
+
+
 def test_linked_parent_can_file_separately_and_siblings_share_the_tax_change():
     wages = np.array([10, 20, 0, 0, 0, 0, 0])
     first = np.array([-1, -1, 0, 1, -1, -1, 0])
@@ -48,8 +69,10 @@ def test_linked_parent_can_file_separately_and_siblings_share_the_tax_change():
 
 @pytest.mark.parametrize("invalid", [-0.01, 1.01, np.nan, 0.9])
 def test_invalid_share_or_missing_outside_match_is_rejected(invalid):
-    with pytest.raises(ValueError):
-        check_shares({"primary": np.array([invalid])}, np.array([True]))
+    shares = {reading: np.ones(1) for reading in READINGS}
+    shares["primary"][0] = invalid
+    with pytest.raises(ValueError, match="primary"):
+        check_shares(shares, np.array([True]))
 
 
 def test_age_boundaries_conserve_people_and_national_means_weight_enrollees():
@@ -110,6 +133,94 @@ def test_zero_reform_gives_zero_change(engine):
     weights = np.ones(unit.size), np.ones(sim.populations["tax_unit"].count)
     child, income, payroll = pipeline.wage_changes(sim, unit, eligible, weights, increment=0)
     assert child.any() and not income.any() and not payroll.any()
+
+
+def test_siblings_raise_wages_together_and_share_each_payroll_change(engine, monkeypatch):
+    # The two copies cross the FUTA and Social Security caps respectively.
+    parents = [
+        i
+        for i, name in enumerate(engine.order)
+        if name.startswith("tx_esi") and name.endswith(".parent")
+    ]
+    unit = engine.sim.populations["tax_unit"].members_entity_id
+    weights = np.ones(unit.size), np.ones(engine.sim.populations["tax_unit"].count)
+    eligible = engine.all_people("has_esi") & (engine.all_people("age") < 26)
+    wages = engine.all_people("employment_income").copy()
+    wages[parents] = [6_000, 213_200]
+    earnings = np.zeros(unit.size)
+    earnings[parents[1]] = 10_000
+    # Only 1,000 fits below the 214,200 cap. Wages displace that much
+    # self-employment income, with no change to its Medicare tax.
+    expected = {
+        "employee_social_security_tax": [2_000 * 0.062, 1_000 * 0.062],
+        "employer_social_security_tax": [2_000 * 0.062, 1_000 * 0.062],
+        "employee_medicare_tax": [2_000 * 0.0145, 2_000 * 0.0145],
+        "employer_medicare_tax": [2_000 * 0.0145, 2_000 * 0.0145],
+        "additional_medicare_tax": [0, 2_000 * 0.009],
+        "employer_federal_unemployment_tax": [1_000 * 0.006, 0],
+        "self_employment_tax": [0, -1_000 * 0.124],
+    }
+    taxes = pipeline.federal_taxes
+    observations = []
+
+    def observe(sim):
+        components = {
+            name: pipeline.array(sim, name, "tax_unit")[unit[parents]] for name in expected
+        }
+        observations.append((pipeline.array(sim, "employment_income")[parents], components))
+        return taxes(sim)
+
+    monkeypatch.setattr(pipeline, "federal_taxes", observe)
+    with pipeline.experiment(engine.sim, "caps") as sim:
+        sim.set_input("employment_income", Y, wages)
+        sim.set_input("self_employment_income", Y, earnings)
+        child, _, payroll = pipeline.wage_changes(sim, unit, eligible, weights)
+    (before, old), (after, raised) = observations
+    np.testing.assert_array_equal(after - before, [2_000, 2_000])
+    for name, change in expected.items():
+        np.testing.assert_allclose(raised[name] - old[name], change, atol=0.01, err_msg=name)
+    np.testing.assert_allclose(payroll[child], [312 / 2, 312 / 2, 76 / 2, 76 / 2], atol=0.01)
+
+
+def test_selected_premium_caps_the_credit_in_both_cases(engine):
+    count = engine.sim.populations["tax_unit"].count
+    with pipeline.experiment(engine.sim, "premium_cap") as sim:
+        sim.set_input("aca_ptc", Y, np.full(count, 80.0))
+        sim.set_input("aca_ptc_coverage_family_premium", Y, np.full(count, 30.0))
+        base = pipeline.current_law(sim, {})
+        bill = pipeline.everyone(sim, {"current_law": base, "lookback": pipeline.lookback(sim)})
+    # The smaller selected premium binds even with a larger available credit.
+    np.testing.assert_array_equal(base["used_aca_ptc"], np.full(count, 30))
+    np.testing.assert_array_equal(bill["after"], np.full(count, 30))
+
+
+def test_medicare_and_long_term_care_prices_ignore_employer_coverage(engine):
+    people = ["tx_esi.child", "tx_esi.infant", "tx_chip.young", "tx_marketplace.child"]
+    indices = [engine.order.index(name) for name in people]
+    esi = np.zeros(len(engine.order), bool)
+    esi[indices] = True
+    medicare = np.zeros_like(esi)
+    medicare[indices[0]] = True
+    groups = np.full(esi.size, "CHILD", dtype="U10")
+    groups[indices[1:3]] = ["LTSS", "HCBS_LTSS"]
+    with pipeline.experiment(engine.sim, "exceptions") as sim:
+        sim.set_input("has_esi", Y, esi)
+        sim.set_input("medicare_enrolled", Y, medicare)
+        sim.set_input("medicaid_cost_group", Y, groups)
+        p = sim.tax_benefit_system.parameters(
+            f"{Y}-01-01"
+        ).calibration.gov.hhs.medicaid.per_enrollee
+        ratio = p.total.TX / p.national.total
+        dual = p.medicare_dual_non_ltss
+        exceptions = [
+            dual.medicare_premiums + ratio * dual.acute_wraparound,
+            ratio * p.institutional_ltss,
+            ratio * p.hcbs_ltss,
+        ]
+        kept = pipeline.array(sim, "medicaid_cost_if_enrolled")[indices]
+        dropped = pipeline.dropped_prices(sim, esi, esi)[indices]
+        np.testing.assert_allclose(kept, [*exceptions, 0.22 * p.child.TX], rtol=1e-6)
+        np.testing.assert_allclose(dropped, [*exceptions, p.child.TX], rtol=1e-6)
 
 
 def test_pipeline_on_synthetic_families(engine):

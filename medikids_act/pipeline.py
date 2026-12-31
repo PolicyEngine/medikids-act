@@ -16,8 +16,6 @@ import subprocess
 import sys
 import threading
 import time
-import zipfile
-import zlib
 from contextlib import contextmanager
 from importlib import metadata
 from pathlib import Path
@@ -27,7 +25,7 @@ import pandas as pd
 
 from medikids_act import assumptions as A
 from medikids_act import coverage as COV
-from medikids_act.inputs import aggregate, allocate, credit_loss, wage_parents
+from medikids_act.inputs import aggregate, allocate, check_shares, credit_loss, wage_parents
 
 ROOT = Path(__file__).resolve().parents[1]
 Y = A.YEAR
@@ -85,10 +83,9 @@ def certified_dataset():
 
 
 def guard_memory() -> None:
-    """End the process if its peak memory passes ``MEDIKIDS_MAX_RSS_GB``.
+    """Poll this process's peak resident memory (RSS) once a second.
 
-    A shared machine may enforce its own ceiling on heavy runs. Stopping here
-    first, with a clear message, keeps this run from tripping it.
+    MEDIKIDS_MAX_RSS_GB excludes compressed memory and other processes.
     """
     limit = float(os.environ.get("MEDIKIDS_MAX_RSS_GB", "0"))
     if limit <= 0:
@@ -99,7 +96,8 @@ def guard_memory() -> None:
             peak = peak_gb()
             if peak > limit:
                 print(
-                    f"peak memory {peak:.1f} GB passed the {limit:.1f} GB limit; stopping",
+                    f"Stopping this process because peak RSS {peak:.1f} GB exceeded "
+                    f"{limit:.1f} GB. RSS excludes compressed memory and other processes.",
                     flush=True,
                 )
                 os._exit(86)
@@ -136,7 +134,6 @@ def lookback(sim):
         return lookback_inputs(
             array(then, "medikids_lookback_title_xix_eligible"),
             array(then, "medikids_in_aca_adult_group"),
-            array(then, "medicaid_income_level"),
         )
 
 
@@ -215,7 +212,7 @@ def bill_inputs(bill, flags, young):
     bill.set_input("medikids_enrolls", Y, young)
 
 
-def enrollment(sim, flags, young, enrolled, price, parent_rule):
+def enrollment(sim, flags, young, price, parent_rule):
     """Everyone under 26 enrolls. Hold the parent rule at current law for older people only.
 
     For parents under 26 the rule is met, because the bill covers their children.
@@ -228,9 +225,6 @@ def enrollment(sim, flags, young, enrolled, price, parent_rule):
         after = array(bill, "medicaid_enrolled")
         if not after[young].all():
             raise ValueError("someone under 26 did not enroll")
-        # Other programs could still link an older person's Medicaid to the bill. Record
-        # any such change: the tables cost people under 26 only.
-        older = after != (enrolled | young)
         if not np.array_equal(
             array(bill, "medikids_lookback_eligible"), flags["medikids_lookback_eligible"]
         ):
@@ -241,10 +235,10 @@ def enrollment(sim, flags, young, enrolled, price, parent_rule):
         cost = array(bill, "medicaid_cost").astype(float)
         if not np.allclose(cost[young], price[young], rtol=1e-6):
             raise ValueError("reform repriced under-26 enrollees")
-        return cost, shares, array(bill, "used_aca_ptc", "tax_unit").astype(float), older
+        return cost, shares, array(bill, "used_aca_ptc", "tax_unit").astype(float), after
 
 
-def parent_gains(sim, flags, young, enrolled, parent_rule):
+def parent_gains(sim, flags, young, frozen, parent_rule):
     """Older people who join Medicaid because the bill covers the children they live with."""
     from medikids_act.reform import medikids_reform
 
@@ -253,7 +247,7 @@ def parent_gains(sim, flags, young, enrolled, parent_rule):
         after = array(bill, "medicaid_enrolled")
         if not array(bill, PARENT_RULE).all():
             raise ValueError("a parent still has a child without coverage")
-        changed = after != (enrolled | young)
+        changed = ~young & (after != frozen)
         gains = changed & after & ~parent_rule
         cost = np.where(gains, array(bill, "medicaid_cost").astype(float), 0)
         return {
@@ -292,15 +286,14 @@ def current_law(sim, done):
 def everyone(sim, done):
     """The bill with everyone under 26 enrolled."""
     base = done["current_law"]
-    cost, shares, after, older = enrollment(
+    cost, shares, after, enrolled = enrollment(
         sim,
         done["lookback"],
         base["age"] < A.AGE_LIMIT,
-        base["medicaid_enrolled"],
         base["medicaid_cost_if_enrolled"],
         base[PARENT_RULE],
     )
-    return {"cost": cost, "after": after, "older": older} | {
+    return {"cost": cost, "after": after, "enrolled": enrolled} | {
         f"share_{k}": v for k, v in shares.items()
     }
 
@@ -312,7 +305,7 @@ def parents(sim, done):
         sim,
         done["lookback"],
         base["age"] < A.AGE_LIMIT,
-        base["medicaid_enrolled"],
+        done["everyone"]["enrolled"],
         base[PARENT_RULE],
     )
 
@@ -348,7 +341,7 @@ STAGES = {
 }
 
 
-def combine(done):
+def combine(done, record=None):
     """Aggregate the saved arrays. No simulation is needed."""
     base, bill = done["current_law"], done["everyone"]
     age, enrolled = base["age"], base["medicaid_enrolled"]
@@ -356,13 +349,24 @@ def combine(done):
     young = age < A.AGE_LIMIT
     new = young & ~enrolled
     weights = weight, base["tax_unit_weight"].astype(float)
+    ptc, remainder = credit_loss(
+        base["used_aca_ptc"],
+        bill["after"],
+        base["tax_unit"],
+        new,
+        base["person_receives_aca"],
+        weights,
+        young=young,
+    )
+    if record is not None:
+        record["older_only_ptc_loss"] = remainder
     coverage, _ = COV.classify(
         {name: base[name] for name in COV.ENGINE_INPUTS} | done["survey"],
         age=age,
         weights=weight,
         household_id=base["household"],
     )
-    return aggregate(
+    table = aggregate(
         age=age,
         state=base["state"],
         weight=weight,
@@ -372,17 +376,14 @@ def combine(done):
         cost=bill["cost"],
         dropped=done["dropped"]["price"],
         shares={k.removeprefix("share_"): v for k, v in bill.items() if k.startswith("share_")},
-        ptc=credit_loss(
-            base["used_aca_ptc"],
-            bill["after"],
-            base["tax_unit"],
-            new,
-            base["person_receives_aca"],
-            weights,
-        ),
+        ptc=ptc,
         esi=base["has_esi"],
         **done["raised"],
     )
+    total = np.dot(base["used_aca_ptc"] - bill["after"], weights[1])
+    if not np.isclose(table.loc[table.state == "US", "ptc_loss"].sum() + remainder, total):
+        raise ValueError("premium credit loss does not balance")
+    return table
 
 
 def parent_table(done):
@@ -393,6 +394,9 @@ def parent_table(done):
     unit_state = np.empty(unit_weight.size, dtype=base["state"].dtype)
     unit_state[base["tax_unit"]] = base["state"]
     lost = (done["everyone"]["after"] - gain["after"]) * unit_weight
+    older = (base["age"] >= A.AGE_LIMIT) & (
+        done["everyone"]["enrolled"] != base["medicaid_enrolled"]
+    )
     rows = []
     for state in ("US", *np.unique(base["state"])):
         person = np.ones(weight.size, bool) if state == "US" else base["state"] == state
@@ -405,7 +409,7 @@ def parent_table(done):
                 "federal_cost": (weight * gain["federal_cost"])[person].sum(),
                 "further_ptc_loss": lost[unit].sum(),
                 "other_older_changes": weight[person & gain["other_changes"]].sum(),
-                "older_changes_in_main_case": weight[person & done["everyone"]["older"]].sum(),
+                "older_changes_in_main_case": weight[person & older].sum(),
             }
         )
     return pd.DataFrame(rows)
@@ -447,30 +451,110 @@ def run_stamp(spec) -> str:
     return json.dumps(record, sort_keys=True)
 
 
+PERSON_FIELDS = {
+    "survey": COV.SURVEY_INPUTS,
+    "lookback": ("medikids_lookback_eligible", "medikids_lookback_adult_group"),
+    "current_law": (
+        *COV.ENGINE_INPUTS,
+        "age",
+        "person_weight",
+        "medicaid_cost_if_enrolled",
+        PARENT_RULE,
+        "state",
+        "tax_unit",
+        "household",
+    ),
+    "everyone": ("cost", "enrolled", *(f"share_{key}" for key in A.READINGS)),
+    "parents": ("gains", "other_changes", "cost", "federal_cost"),
+    "dropped": ("price",),
+    "raised": ("wage_child", "income_tax", "payroll_tax"),
+}
+UNIT_FIELDS = {
+    "current_law": ("tax_unit_weight", "used_aca_ptc", "income", "payroll"),
+    "everyone": ("after",),
+    "parents": ("after",),
+}
+
+
+def validate_stage(name, arrays, done):
+    """Check each vector against the population and tax units already loaded."""
+    people = PERSON_FIELDS[name]
+    units = UNIT_FIELDS.get(name, ())
+    required = set(people) | set(units)
+    if name == "lookback":
+        required.add("skipped")
+    if set(arrays) != required or any(value.ndim != 1 for value in arrays.values()):
+        raise ValueError("unexpected stage fields or dimensions")
+    size = arrays[people[0]].size
+    if "survey" in done:
+        size = done["survey"]["interview_items_present"].size
+    if not size or any(arrays[key].size != size for key in people):
+        raise ValueError("wrong number of people")
+    if units:
+        base = done.get("current_law", arrays)
+        count = base["tax_unit_weight"].size if "tax_unit_weight" in base else arrays["after"].size
+        if not count or count > size or any(arrays[key].size != count for key in units):
+            raise ValueError("wrong number of tax units")
+        if name == "current_law":
+            unit = arrays["tax_unit"]
+            if unit.dtype.kind not in "iu" or unit.min() < 0 or unit.max() != count - 1:
+                raise ValueError("invalid tax-unit index")
+    if name == "everyone":
+        outside = np.zeros(size, bool)
+        if "lookback" in done and "current_law" in done:
+            young = done["current_law"]["age"] < A.AGE_LIMIT
+            outside = young & ~done["lookback"]["medikids_lookback_eligible"]
+        check_shares({key: arrays[f"share_{key}"] for key in A.READINGS}, outside)
+
+
+def stage_stamp(name, stamp):
+    return json.dumps({"stage": name, "run": stamp}, sort_keys=True)
+
+
 def save_stage(name: str, arrays: dict, stamp: str) -> None:
     """Write the whole file, then give it its name, so a stopped run leaves no partial stage."""
     path = results_dir() / f"stage_{name}.npz"
     part = path.with_suffix(f".{os.getpid()}.part")
     with open(part, "wb") as file:
-        np.savez_compressed(file, stamp=np.array(stamp), **arrays)
+        np.savez_compressed(file, stamp=stage_stamp(name, stamp), **arrays)
         file.flush()
         os.fsync(file.fileno())
     part.replace(path)
 
 
-def load_stage(name: str, stamp: str) -> dict | None:
+def load_stage(name: str, stamp: str, done=None) -> dict | None:
     """Saved arrays from this exact code, data and package versions. Never from uncommitted code."""
     path = results_dir() / f"stage_{name}.npz"
-    if not path.is_file() or "+uncommitted" in stamp:
+    if "+uncommitted" in stamp:
         return None
     try:
+        if not path.is_file():
+            return None
         with np.load(path, allow_pickle=False) as saved:
-            if str(saved["stamp"]) != stamp:
+            if saved["stamp"].shape != () or str(saved["stamp"]) != stage_stamp(name, stamp):
                 return None
-            return {key: saved[key] for key in saved.files if key != "stamp"}
-    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error) as error:
+            arrays = {key: saved[key] for key in saved.files if key != "stamp"}
+        validate_stage(name, arrays, done or {})
+        return arrays
+    except Exception as error:  # noqa: BLE001 - any failure reading a cache file is recoverable
         log(f"{name}: saved file cannot be read ({type(error).__name__}), so the stage runs again")
         return None
+
+
+def load_or_run_stage(name, stamp, done):
+    """Use the saved stage, or run it. A file that can't be read back is worth one more try."""
+    arrays = load_stage(name, stamp, done)
+    if arrays is not None:
+        log(f"{name}: already saved")
+        return arrays
+    for _ in range(2):
+        subprocess.run([sys.executable, "-m", "medikids_act.pipeline", name], check=True)
+        arrays = load_stage(name, stamp, done)
+        if arrays is not None:
+            return arrays
+        if run_stamp(certified_dataset()) != stamp:
+            break
+    raise SystemExit(f"stage {name} has no usable result for this code and data")
 
 
 def run_stage(name: str) -> None:
@@ -482,7 +566,7 @@ def run_stage(name: str) -> None:
     for earlier in STAGES:
         if earlier == name:
             break
-        done[earlier] = load_stage(earlier, stamp)
+        done[earlier] = load_stage(earlier, stamp, done)
         if done[earlier] is None:
             raise SystemExit(f"stage {earlier} has no saved result for this code and data")
         done[earlier].pop("skipped", None)
@@ -496,6 +580,7 @@ def run_stage(name: str) -> None:
         arrays = arrays | {"skipped": np.array(sorted(set(SKIPPED_AT_LOOKBACK)), dtype=str)}
     if run_stamp(certified_dataset()) != stamp:
         raise SystemExit("The code changed during the run.")
+    validate_stage(name, arrays, done)
     save_stage(name, arrays, stamp)
     log(f"{name}: saved")
 
@@ -512,15 +597,11 @@ def main(argv=()):
         raise SystemExit("Commit the code first: stages are saved under its commit.")
     done = {}
     for name in STAGES:
-        if load_stage(name, stamp) is None:
-            subprocess.run([sys.executable, "-m", "medikids_act.pipeline", name], check=True)
-        else:
-            log(f"{name}: already saved")
-        done[name] = load_stage(name, stamp)
+        done[name] = load_or_run_stage(name, stamp, done)
     record = json.loads(stamp)
     record["parameters_without_a_lookback_value"] = done["lookback"].pop("skipped").tolist()
     out = results_dir()
-    combine(done).to_csv(out / "medikids_inputs.csv", index=False)
+    combine(done, record).to_csv(out / "medikids_inputs.csv", index=False)
     parent_table(done).to_csv(out / "medikids_parents.csv", index=False)
     (out / "medikids_run.json").write_text(json.dumps(record, indent=2) + "\n")
     log(f"inputs written in {time.monotonic() - started:.0f} s")

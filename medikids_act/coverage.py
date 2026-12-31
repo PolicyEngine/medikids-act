@@ -8,6 +8,7 @@ The classes are built in two steps.
 
 1. Every record: modeled public enrollment first, because the cost accounting
    follows it, then reported employer coverage, then Marketplace coverage.
+   Medicare counts as other coverage after Medicaid, CHIP and the Basic Health Program.
 2. Whoever is left:
    - on a record with the interview items, the survey's own answer decides:
      uninsured at the interview, or covered by something else;
@@ -122,6 +123,7 @@ def classify(
         (f["medicaid_enrolled"], Coverage.MEDICAID),
         (f["chip_enrolled"], Coverage.CHIP),
         (f["basic_health_program_enrolled"], Coverage.BASIC_HEALTH),
+        (f["medicare_enrolled"], Coverage.OTHER),
         (f[REPORTED_EMPLOYER], Coverage.EMPLOYER),
         (f["person_receives_aca"] | f[REPORTED_MARKETPLACE], Coverage.MARKETPLACE),
     ]
@@ -143,7 +145,7 @@ def classify(
     # counts as other coverage; everyone else is uninsured at the rate measured
     # in their cell.
     unmeasured = rest & ~present
-    other_public = f["medicare_enrolled"] | f["other_public_last_year"]
+    other_public = f["other_public_last_year"]
     band = np.digitize(age, AGE_BANDS[1:])
     cell = band * 2 + f["medicaid_last_year"]
     comparable = measured & ~other_public

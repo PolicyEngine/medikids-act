@@ -58,6 +58,7 @@ HOUSEHOLDS = {
     "ny_tps": ("NY", [("parent", 40, 20_000, "CITIZEN"), ("child", 10, 0, "TPS")]),
     # Postpartum CHIP continuation displaces Medicaid take-up for this adult.
     "ri_postpartum": ("RI", [("adult", 30, 70_000, "CITIZEN")]),
+    "ri_young": ("RI", [("adult", 25, 70_000, "CITIZEN")]),
     # Child in a Medicaid child group today.
     "ca_child": ("CA", [("parent", 40, 20_000, "CITIZEN"), ("child", 5, 0, "CITIZEN")]),
     # Basic Health Program enrollee under 26.
@@ -73,12 +74,18 @@ HOUSEHOLDS = {
     "dc_adult": ("DC", [("adult", 23, 31_000, "CITIZEN")]),
     # California former foster youth, above every income limit.
     "ca_foster": ("CA", [("adult", 22, 60_000, "CITIZEN")]),
+    "ca_overlap": ("CA", [("adult", 22, 15_000, "CITIZEN")]),
     # Wisconsin adult below the poverty line: covered through the BadgerCare
     # section 1115 waiver, which the engine files under its ADULT category.
     "wi_adult": ("WI", [("adult", 23, 9_000, "CITIZEN")]),
 }
 EXTRA_INPUTS = {
     "ca_foster.adult": {"was_in_foster_care": True},
+    "ca_overlap.adult": {"was_in_foster_care": True},
+    "ri_young.adult": {
+        "ri_pregnancy_coverage": "CHIP",
+        "ri_pregnancy_end_date": f"{Y - 1}-11-15",
+    },
     "ri_postpartum.adult": {
         "ri_pregnancy_coverage": "CHIP",
         "ri_pregnancy_end_date": f"{Y - 1}-11-15",
@@ -190,7 +197,6 @@ def lookback_inputs(situation):
     inputs = build(
         np.asarray(sim.calculate("medikids_lookback_title_xix_eligible", Y)),
         np.asarray(sim.calculate("medikids_in_aca_adult_group", Y)),
-        np.asarray(sim.calculate("medicaid_income_level", Y)),
     )
     del sim
     gc.collect()

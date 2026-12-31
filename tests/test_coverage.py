@@ -53,6 +53,9 @@ def test_modeled_enrollment_and_private_coverage_come_first(sample):
     chip = arrays["chip_enrolled"] & ~medicaid
     assert (coverage[chip] == int(COV.Coverage.CHIP)).all()
     public = medicaid | arrays["chip_enrolled"] | arrays["basic_health_program_enrolled"]
+    medicare = arrays["medicare_enrolled"] & ~public
+    assert (coverage[medicare] == int(COV.Coverage.OTHER)).all()
+    public |= medicare
     employer = arrays["has_esi"] & ~public
     assert (coverage[employer] == int(COV.Coverage.EMPLOYER)).all()
     # Nobody with modeled enrollment, employer or Marketplace coverage is uninsured.
@@ -73,6 +76,7 @@ def test_where_the_survey_asked_its_answer_decides(sample):
         arrays["medicaid_enrolled"]
         | arrays["chip_enrolled"]
         | arrays["basic_health_program_enrolled"]
+        | arrays["medicare_enrolled"]
         | arrays["has_esi"]
         | arrays["person_receives_aca"]
         | arrays["has_marketplace_health_coverage_at_interview"]
@@ -92,6 +96,19 @@ def test_imputation_never_marks_people_with_other_public_coverage(sample):
     # A cell with nobody measured as uninsured imputes nobody as uninsured.
     if not arrays["uninsured_at_interview"].any():
         assert not (uninsured & imputed).any()
+
+
+def test_medicare_overrides_an_uninsured_interview_and_missing_answers():
+    flags = {name: np.zeros(3, dtype=bool) for name in COV.INPUTS}
+    flags["medicare_enrolled"][:2] = True
+    flags["interview_items_present"][[0, 2]] = True
+    flags["uninsured_at_interview"][[0, 2]] = True
+    classes, record = COV.classify(
+        flags, age=np.full(3, 22), weights=np.ones(3), household_id=np.arange(3)
+    )
+    assert classes.tolist() == [COV.Coverage.OTHER, COV.Coverage.OTHER, COV.Coverage.UNINSURED]
+    assert record["measured"].tolist() == [False, False, True]
+    assert not record["imputed"].any()
 
 
 def test_imputed_share_matches_the_measured_share():

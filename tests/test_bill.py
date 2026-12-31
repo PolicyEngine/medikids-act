@@ -133,6 +133,7 @@ def test_enrolling_takes_a_child_out_of_the_marketplace(current_law, bill_everyo
         ("dc_adult.adult", REGULAR, REGULAR, REGULAR, REGULAR),
         # Former foster youth: a title XIX group at the regular match.
         ("ca_foster.adult", REGULAR, REGULAR, REGULAR, REGULAR),
+        ("ca_overlap.adult", REGULAR, REGULAR, REGULAR, REGULAR),
         # Wisconsin waiver adult: in the 2025 plan but not the ACA adult group, so
         # the regular match under every reading.
         ("wi_adult.adult", REGULAR, REGULAR, REGULAR, REGULAR),
@@ -199,6 +200,17 @@ def test_rhode_island_postpartum_chip_continues_at_26_and_over(engine, bill_ever
     assert engine.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
     assert not engine.person("medicaid_enrolled")[adult]
     assert not bill_everyone.person("medicaid_enrolled")[adult]
+    assert bill_everyone.person("chip_enrolled")[adult]
+
+
+def test_postpartum_chip_ends_under_26(engine, bill_everyone):
+    adult = "ri_young.adult"
+    assert engine.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
+    assert engine.person("chip_enrolled")[adult]
+    assert bill_everyone.person("medicaid_enrolled")[adult]
+    assert not bill_everyone.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
+    assert not bill_everyone.person("is_chip_eligible")[adult]
+    assert not bill_everyone.person("chip_enrolled")[adult]
 
 
 def test_new_enrollee_keeps_engine_price_with_employer_coverage(current_law, bill_everyone):
