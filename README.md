@@ -42,7 +42,7 @@ The command allows PolicyEngine to fetch the certified file into `data/` if need
 
 Each process logs elapsed time and peak resident memory (RSS). Set `MEDIKIDS_MAX_RSS_GB` to have each process poll its own peak RSS once a second and stop if it exceeds the limit. The guard misses compressed memory and does not sum memory across processes.
 
-The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop. It reuses validated stages with the same name, commit, data file and package versions. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. It records the signed credit loss for tax units with nobody under 26 as `older_only_ptc_loss`. Keep these files out of version control.
+The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop. It reuses validated stages with the same name, commit, data file and package versions. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. It records the signed credit loss of tax units in which nobody newly enrolls as `unassigned_ptc_loss`. Keep these files out of version control.
 
 ## Tests
 

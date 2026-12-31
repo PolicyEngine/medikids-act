@@ -356,10 +356,9 @@ def combine(done, record=None):
         new,
         base["person_receives_aca"],
         weights,
-        young=young,
     )
     if record is not None:
-        record["older_only_ptc_loss"] = remainder
+        record["unassigned_ptc_loss"] = remainder
     coverage, _ = COV.classify(
         {name: base[name] for name in COV.ENGINE_INPUTS} | done["survey"],
         age=age,
@@ -381,7 +380,8 @@ def combine(done, record=None):
         **done["raised"],
     )
     total = np.dot(base["used_aca_ptc"] - bill["after"], weights[1])
-    if not np.isclose(table.loc[table.state == "US", "ptc_loss"].sum() + remainder, total):
+    counted = table.loc[table.state == "US", "ptc_loss"].sum() + remainder
+    if not np.isclose(counted, total, rtol=1e-9, atol=1):  # rounding only
         raise ValueError("premium credit loss does not balance")
     return table
 
@@ -476,8 +476,19 @@ UNIT_FIELDS = {
 }
 
 
+FLAGS = {
+    *COV.INPUTS,
+    *PERSON_FIELDS["lookback"],
+    PARENT_RULE,
+    "enrolled",
+    "gains",
+    "other_changes",
+    "wage_child",
+}
+
+
 def validate_stage(name, arrays, done):
-    """Check each vector against the population and tax units already loaded."""
+    """Check each vector's kind, and its size against the people and tax units already loaded."""
     people = PERSON_FIELDS[name]
     units = UNIT_FIELDS.get(name, ())
     required = set(people) | set(units)
@@ -485,6 +496,10 @@ def validate_stage(name, arrays, done):
         required.add("skipped")
     if set(arrays) != required or any(value.ndim != 1 for value in arrays.values()):
         raise ValueError("unexpected stage fields or dimensions")
+    for key, value in arrays.items():
+        finite = value.dtype.kind != "f" or np.isfinite(value).all()
+        if (value.dtype.kind == "b") != (key in FLAGS) or not finite:
+            raise ValueError(f"unexpected values in {key}")
     size = arrays[people[0]].size
     if "survey" in done:
         size = done["survey"]["interview_items_present"].size
@@ -554,7 +569,10 @@ def load_or_run_stage(name, stamp, done):
             return arrays
         if run_stamp(certified_dataset()) != stamp:
             break
-    raise SystemExit(f"stage {name} has no usable result for this code and data")
+    raise SystemExit(
+        f"stage {name} has no usable result for this code and data. An earlier saved stage "
+        "may be damaged: delete the stage_*.npz files and start again."
+    )
 
 
 def run_stage(name: str) -> None:

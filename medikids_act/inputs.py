@@ -41,19 +41,19 @@ def allocate(amount, unit, recipients, weights=None):
     return result
 
 
-def credit_loss(before, after, unit, new, receives, weights=None, *, young):
-    """Return per-person losses and the weighted loss in older-only tax units."""
+def credit_loss(before, after, unit, new, receives, weights=None):
+    """Return per-person losses and the weighted loss in tax units with no new enrollee."""
     lost = before - after
-    older_only = np.bincount(unit[young], minlength=lost.size) == 0
-    remainder = lost[older_only]
+    nobody_new = np.bincount(unit[new], minlength=lost.size) == 0
+    remainder = lost[nobody_new]
     if weights is not None:
-        remainder = remainder * weights[1][older_only]
+        remainder = remainder * weights[1][nobody_new]
     # A supplied premium or a change in take-up may affect a unit without
     # a flagged young recipient. Assign that change to its new enrollees.
     flagged = new & receives
     has_flag = np.bincount(unit[flagged], minlength=lost.size) > 0
     recipients = flagged | (new & ~has_flag[unit])
-    assigned = allocate(np.where(older_only, 0, lost), unit, recipients, weights)
+    assigned = allocate(np.where(nobody_new, 0, lost), unit, recipients, weights)
     return assigned, float(remainder.sum())
 
 

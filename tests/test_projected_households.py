@@ -178,6 +178,39 @@ def test_stage_lengths_match_prior_stages(tmp_path, monkeypatch, stages, key):
     assert pipeline.load_stage("everyone", "a", stages) is None
 
 
+@pytest.mark.parametrize(
+    ("stage", "key", "value"),
+    [
+        ("parents", "gains", np.array([0, 1, 0, 0], dtype=np.int8)),
+        ("parents", "federal_cost", np.array([0, np.nan, 0, 0])),
+        ("current_law", "used_aca_ptc", np.array([30, np.inf, 5])),
+        ("dropped", "price", np.ones(4, bool)),
+    ],
+)
+def test_masks_must_be_boolean_and_amounts_finite(tmp_path, monkeypatch, stages, stage, key, value):
+    monkeypatch.setenv("MEDIKIDS_RESULTS", str(tmp_path))
+    pipeline.save_stage(stage, stages[stage], "a")
+    assert pipeline.load_stage(stage, "a") is not None
+    pipeline.save_stage(stage, stages[stage] | {key: value}, "a")
+    assert pipeline.load_stage(stage, "a") is None
+
+
+def test_a_credit_total_that_is_off_by_dollars_is_rejected(monkeypatch, stages):
+    whole = pipeline.aggregate
+
+    def off(**arguments):
+        table = whole(**arguments)
+        table["ptc_loss"] += np.where(table.state == "US", 100 / (table.state == "US").sum(), 0)
+        return table
+
+    pipeline.combine(stages)
+    monkeypatch.setattr(pipeline, "aggregate", off)
+    stages["current_law"]["tax_unit_weight"] = np.array([2, 3, 4]) * 1e8
+    stages["current_law"]["person_weight"] = np.array([2, 2, 3, 4]) * 1e8
+    with pytest.raises(ValueError, match="balance"):
+        pipeline.combine(stages)
+
+
 def test_saved_share_is_checked_before_reuse(tmp_path, monkeypatch, stages):
     monkeypatch.setenv("MEDIKIDS_RESULTS", str(tmp_path))
     arrays = stages.pop("everyone")
@@ -338,7 +371,7 @@ def test_a_restart_skips_saved_stages_and_a_failed_stage_stops_the_run(
     parents = pd.read_csv(tmp_path / "medikids_parents.csv")
     main = inputs[inputs.state == "US"].ptc_loss.sum()
     further = parents.set_index("state").loc["US", "further_ptc_loss"]
-    remainder = record["older_only_ptc_loss"]
+    remainder = record["unassigned_ptc_loss"]
     assert main == (30 - 20) * 2
     assert further == (20 - 16) * 2
     assert remainder == (15 - 10) * 3 + (5 - 7) * 4
@@ -356,7 +389,7 @@ def test_a_stage_that_never_reads_back_stops_after_two_tries(tmp_path, monkeypat
         (tmp_path / "stage_survey.npz").write_bytes(b"truncated")
 
     monkeypatch.setattr(pipeline.subprocess, "run", run)
-    with pytest.raises(SystemExit, match="survey"):
+    with pytest.raises(SystemExit, match=r"survey .* delete the stage_\*\.npz files"):
         pipeline.load_or_run_stage("survey", "{}", {})
     assert ran == ["survey", "survey"]
 

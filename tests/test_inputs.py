@@ -15,10 +15,10 @@ def test_tax_unit_amounts_are_counted_once():
     new = np.array([False, True, True, True, True])
     receives = np.array([True, True, False, True, True])
     amounts = np.array([60.0, 90.0])
-    loss, remainder = credit_loss(amounts, np.zeros(2), unit, new, receives, young=new)
+    loss, remainder = credit_loss(amounts, np.zeros(2), unit, new, receives)
     assert loss.tolist() == [0, 60, 0, 45, 45]
     assert remainder == 0
-    unchanged, remainder = credit_loss(amounts, amounts, unit, new, receives, young=new)
+    unchanged, remainder = credit_loss(amounts, amounts, unit, new, receives)
     assert not unchanged.any() and remainder == 0
     with pytest.raises(ValueError, match="unallocated"):
         allocate(amounts, unit, unit == 1)
@@ -41,11 +41,39 @@ def test_credit_falls_back_to_new_enrollees_without_flags():
     new = np.array([False, True, True])
     weights = np.array([1, 2, 3]), np.array([4])
     loss, remainder = credit_loss(
-        np.array([25]), np.array([10]), unit, new, np.zeros(3, bool), weights, young=new
+        np.array([25]), np.array([10]), unit, new, np.zeros(3, bool), weights
     )
     # The siblings share (25 - 10) * 4 over 2 + 3 people.
     assert loss.tolist() == [0, 12, 12]
     assert remainder == 0
+
+
+def test_a_unit_without_new_enrollees_goes_to_the_remainder():
+    # Unit 0 has a new enrollee. Unit 1's child already has Medicaid. Unit 2 has only older people.
+    unit = np.array([0, 1, 2])
+    new = np.array([True, False, False])
+    weights = np.array([1, 2, 3]), np.array([1, 2, 3])
+    loss, remainder = credit_loss(
+        np.array([30, 25, 5]), np.array([20, 15, 7]), unit, new, new, weights
+    )
+    assert loss.tolist() == [10, 0, 0]
+    assert remainder == (25 - 15) * 2 + (5 - 7) * 3
+
+
+def test_federal_payroll_counts_each_part_once(monkeypatch):
+    parts = {
+        "employee_social_security_tax": 1,
+        "employer_social_security_tax": 10,
+        "employee_medicare_tax": 100,
+        "employer_medicare_tax": 1_000,
+        "additional_medicare_tax": 10_000,
+        "employer_federal_unemployment_tax": 100_000,
+        "self_employment_tax": 1_000_000,
+        "income_tax": 7,
+    }
+    monkeypatch.setattr(pipeline, "array", lambda sim, name, *args: np.array([parts[name]]))
+    income, payroll = pipeline.federal_taxes(None)
+    assert income.tolist() == [7] and payroll.tolist() == [1_111_111]
 
 
 def test_first_parent_wins_equal_wages():
@@ -184,14 +212,16 @@ def test_siblings_raise_wages_together_and_share_each_payroll_change(engine, mon
 
 def test_selected_premium_caps_the_credit_in_both_cases(engine):
     count = engine.sim.populations["tax_unit"].count
+    credit = np.where(np.arange(count) % 2, 80.0, 20.0)
     with pipeline.experiment(engine.sim, "premium_cap") as sim:
-        sim.set_input("aca_ptc", Y, np.full(count, 80.0))
+        sim.set_input("aca_ptc", Y, credit)
         sim.set_input("aca_ptc_coverage_family_premium", Y, np.full(count, 30.0))
         base = pipeline.current_law(sim, {})
         bill = pipeline.everyone(sim, {"current_law": base, "lookback": pipeline.lookback(sim)})
-    # The smaller selected premium binds even with a larger available credit.
-    np.testing.assert_array_equal(base["used_aca_ptc"], np.full(count, 30))
-    np.testing.assert_array_equal(bill["after"], np.full(count, 30))
+    # A premium of 30 cuts a credit of 80 and leaves a credit of 20 alone.
+    used = np.where(np.arange(count) % 2, 30, 20)
+    np.testing.assert_array_equal(base["used_aca_ptc"], used)
+    np.testing.assert_array_equal(bill["after"], used)
 
 
 def test_medicare_and_long_term_care_prices_ignore_employer_coverage(engine):

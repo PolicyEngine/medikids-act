@@ -203,10 +203,14 @@ def test_rhode_island_postpartum_chip_continues_at_26_and_over(engine, bill_ever
     assert bill_everyone.person("chip_enrolled")[adult]
 
 
-def test_postpartum_chip_ends_under_26(engine, bill_everyone):
+def test_postpartum_chip_ends_under_26_only_for_people_who_enroll(
+    engine, bill_nobody, bill_everyone
+):
     adult = "ri_young.adult"
     assert engine.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
     assert engine.person("chip_enrolled")[adult]
+    assert bill_nobody.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
+    assert bill_nobody.person("chip_enrolled")[adult]
     assert bill_everyone.person("medicaid_enrolled")[adult]
     assert not bill_everyone.person("ri_chip_postpartum_eligible", f"{Y}-01")[adult]
     assert not bill_everyone.person("is_chip_eligible")[adult]
