@@ -1,17 +1,14 @@
 """Current coverage of each person, as one of eight mutually exclusive classes.
 
-The engine has no "uninsured" variable, and the certified dataset records
-coverage unevenly. It pools three survey years. Employer and Marketplace
-coverage at the interview are on every record. Whether the person was
-uninsured at the interview, and whether they then had Medicaid, direct-purchase
-or military coverage, is recorded only on records from the latest survey year.
-The other records carry coverage during the prior calendar year instead, for
-Medicaid, Medicare and military coverage only.
+The engine has no "uninsured" variable. Where interview coverage is
+missing we use the prior calendar year's coverage reports and the measured
+uninsured share among comparable respondents.
 
-So the classes are built in two steps.
+The classes are built in two steps.
 
 1. Every record: modeled public enrollment first, because the cost accounting
    follows it, then reported employer coverage, then Marketplace coverage.
+   Medicare counts as other coverage after Medicaid, CHIP and the Basic Health Program.
 2. Whoever is left:
    - on a record with the interview items, the survey's own answer decides:
      uninsured at the interview, or covered by something else;
@@ -46,15 +43,6 @@ class Coverage(IntEnum):
     UNINSURED = 7  # uninsured at the interview (measured, or imputed at the measured rate)
 
 
-# The five groups the estimate reports.
-SUMMARY_GROUPS = {
-    "Medicaid or CHIP": (Coverage.MEDICAID, Coverage.CHIP, Coverage.MEDICAID_REPORTED),
-    "Employer": (Coverage.EMPLOYER,),
-    "Marketplace": (Coverage.MARKETPLACE,),
-    "Other": (Coverage.BASIC_HEALTH, Coverage.OTHER),
-    "Uninsured": (Coverage.UNINSURED,),
-}
-
 # Person-level booleans from the current-law run. `person_receives_aca`
 # already includes the tax unit's take-up.
 MODELED = (
@@ -67,13 +55,11 @@ MODELED = (
 REPORTED_EMPLOYER = "has_esi"
 REPORTED_MARKETPLACE = "has_marketplace_health_coverage_at_interview"
 REPORTED_MEDICAID = "has_medicaid_health_coverage_at_interview"
-INDIAN_HEALTH_SERVICE = "has_indian_health_service_coverage_at_interview"
 ENGINE_INPUTS = (*MODELED, REPORTED_EMPLOYER, REPORTED_MARKETPLACE, REPORTED_MEDICAID)
 
 # Survey items read straight from the dataset's person table. The engine has no
 # variable for them. Codes follow the Current Population Survey: 1 is yes.
-#   NOW_COV  any coverage at the interview (1 yes, 2 no); missing on records
-#            from the earlier survey years
+#   NOW_COV  any coverage at the interview (1 yes, 2 no); may be missing
 #   CAID     the survey's "Medicaid coverage last year" item
 #   MCARE    Medicare, MIL military coverage, CHAMPVA: the same, prior year
 SURVEY_COLUMNS = ("NOW_COV", "CAID", "MCARE", "MIL", "CHAMPVA")
@@ -137,6 +123,7 @@ def classify(
         (f["medicaid_enrolled"], Coverage.MEDICAID),
         (f["chip_enrolled"], Coverage.CHIP),
         (f["basic_health_program_enrolled"], Coverage.BASIC_HEALTH),
+        (f["medicare_enrolled"], Coverage.OTHER),
         (f[REPORTED_EMPLOYER], Coverage.EMPLOYER),
         (f["person_receives_aca"] | f[REPORTED_MARKETPLACE], Coverage.MARKETPLACE),
     ]
@@ -158,7 +145,7 @@ def classify(
     # counts as other coverage; everyone else is uninsured at the rate measured
     # in their cell.
     unmeasured = rest & ~present
-    other_public = f["medicare_enrolled"] | f["other_public_last_year"]
+    other_public = f["other_public_last_year"]
     band = np.digitize(age, AGE_BANDS[1:])
     cell = band * 2 + f["medicaid_last_year"]
     comparable = measured & ~other_public
@@ -194,12 +181,3 @@ def classify(
         "imputed": unmeasured,
     }
     return coverage.astype(int), record
-
-
-def summary_group(coverage: np.ndarray) -> np.ndarray:
-    """Map coverage classes to the five reported groups (as their names)."""
-    coverage = np.asarray(coverage)
-    out = np.empty(coverage.shape, dtype=object)
-    for name, members in SUMMARY_GROUPS.items():
-        out[np.isin(coverage, [int(m) for m in members])] = name
-    return out

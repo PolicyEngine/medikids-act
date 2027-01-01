@@ -1,1 +1,1 @@
-"""Draft first PolicyEngine estimate of the MediKids Act (S. 5037)."""
+"""PolicyEngine inputs for the MediKids Act (S. 5037) estimate."""

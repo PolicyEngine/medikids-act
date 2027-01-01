@@ -1,6 +1,6 @@
-# MediKids Act (S. 5037): a first PolicyEngine estimate
+# MediKids Act (S. 5037) inputs for the ten-year estimate
 
-**Draft, under review. This is not a published PolicyEngine analysis, and this repository holds no result numbers.** It holds the code, the tests and the method for a first static estimate of the MediKids Act. Results will be added only after review and a decision to publish.
+**Draft for review.** This repository contains the model, methods and synthetic tests. The national inputs stay private pending review.
 
 ## The bill
 
@@ -15,60 +15,35 @@ S. 5037 (Sen. Andy Kim, introduced July 2026) adds a mandatory Medicaid eligibil
 
 The bill raises no revenue.
 
-## What this estimate covers
+## What the pipeline writes
 
-For one year, 2029, an assumed reporting year with the new group in force all year (it starts two years after enactment, so 2029 is a full year of it only if the bill is enacted by January 1, 2027):
+One CSV, `medikids_inputs.csv`, gives 2030 inputs for everyone under 26. The keys are `state` (postal code or `US`), `coverage` (each of the eight [baseline classes](medikids_act/coverage.py)) and `age_group` (`under_1`, `1_to_18`, `19_to_25`). Use either the national rows or the State rows when summing. Empty cells have zero totals and blank means. Dollar amounts are annual.
 
-- people under 26 by current coverage: Medicaid or CHIP, employer, Marketplace, other, uninsured;
-- how many become newly eligible, and how many fall outside the 2025 State plan and so would draw the 100 percent match under the primary reading;
-- the gross Medicaid cost under stated switching cases, from a floor of modeled transitions to "everyone under 26 enrolls", priced two ways;
-- the federal and state split under the bill's two match rates, with three points the bill's text leaves open shown as alternatives;
-- premium tax credits, separate-CHIP spending and Basic Health Program payments replaced.
+| Columns | Meaning |
+|---|---|
+| `people`, `outside_2025_plan`, `new_enrollees` | Projected people, those outside the January 2025 title XIX lookback and those who would join Medicaid under full enrollment |
+| `medicaid_cost`, `federal_cost_*`, `federal_share_*` | Gross spending with employer coverage retained, federal dollars and cost-weighted federal fractions for `primary`, `strict_v5`, `adult_group_100` and `adult_group_regular` |
+| `new_cost_esi_*`, `cost_per_new_enrollee_esi_*` | Cost of new enrollees only, total and mean, with employer coverage kept or dropped |
+| `ptc_loss`, `ptc_loss_per_person`, `ptc_loss_per_new_enrollee` | Premium credit received before enrollment minus after, counting each tax unit's change once |
+| `people_with_esi`, `esi_children_with_parent` | People with employer coverage and the subset with a linked co-resident parent |
+| `income_tax_change`, `payroll_tax_change`, and their `_per_esi_child_with_parent` means | Federal taxes after a $1,000 parent wage increase per linked child minus before |
 
-"Uninsured" here means uninsured at the survey interview and not enrolled in a public program in the model. The dataset records that survey answer on part of its sample only, so the rest is imputed at the measured rate. The method note explains this and why the model's count is lower than the survey's.
+The [method](docs/method.md) covers the match readings, how credits and taxes are attributed, the employer coverage adjustment and which inputs the engine projects. The pipeline makes no behavioral forecast or ten-year extrapolation.
 
-## What it leaves out
+## Run privately
 
-- **How many people would switch.** The cases are assumptions, not predictions. The model has no behavioral take-up for people leaving private coverage.
-- **Employer savings and the wage and tax feedback** when dependents leave family plans.
-- **A ten-year budget window.** This is one year, with no phase-in.
-- **A per-person cost grounded in privately insured children's own spending.** Both prices are Medicaid averages.
-- Children who are enrolled automatically and keep private coverage, with Medicaid paying second.
-- The richer benefits the bill extends to 26 (early and periodic screening, and the SSA 1916 cost-sharing exemption, which now ends at 18, with State options to extend it), provider payment, state responses, and administrative cost.
-
-[docs/method.md](docs/method.md) gives the method, every assumption with its source, the readings of the bill, the departures from the certified model, and the known limits.
-
-## How it works
-
-The estimate runs PolicyEngine US through [`policyengine`](https://github.com/PolicyEngine/policyengine.py) 6.20.3, which pins `policyengine-us` 2.2.2 and the certified Microcosm dataset `populace_us_2024`. The bill is a structural reform kept in this repository ([`medikids_act/reform.py`](medikids_act/reform.py)); nothing in `policyengine-us` is changed.
-
-Each scenario is a full microsimulation:
-
-1. **Lookback run.** Medicaid and CHIP eligibility rules pinned to January 1, 2025, applied to the 2029 population. It decides who draws the 100 percent match and sets the base for per-enrollee prices.
-2. **Baseline run.** Current law in 2029.
-3. **One run per switching case** ([`medikids_act/cases.py`](medikids_act/cases.py)), with enrollment among the newly eligible set explicitly.
-
-[`medikids_act/checks.py`](medikids_act/checks.py) then tests the outputs against invariants, and [`medikids_act/tables.py`](medikids_act/tables.py) builds the tables.
-
-## Run it
+From the repository root with Python 3.13 and uv, run the following command on a machine authorized to hold the certified data and outputs.
 
 ```bash
-uv sync
-uv run pytest
+MEDIKIDS_ALLOW_DOWNLOAD=1 uv run python -m medikids_act.pipeline
 ```
 
-The tests run single households and need no dataset. They build several copies of the tax-benefit system and use about 4 GB of memory. The national runs need the certified dataset (about 0.8 GB) at `data/releases/...` under the repository root; the pipeline stops, and says where the file belongs, if it is missing. Set `MEDIKIDS_ALLOW_DOWNLOAD=1` to let `policyengine` fetch it. Each national run takes one process; run them one at a time from the repository root:
+The command allows PolicyEngine to fetch the certified file into `data/` if needed. Omit the environment variable to require an existing file with the expected hash. One managed population supplies all comparisons. Plan for 48–64 GB of memory and roughly 15–45 minutes on a modern workstation, excluding setup and download. The national run used about 22 GB of resident memory and 40 GB including compressed memory.
 
-```bash
-uv run python -m medikids_act.pipeline lookback
-uv run python -m medikids_act.pipeline baseline
-uv run python -m medikids_act.pipeline case floor   # then newborns, uninsured, uninsured_wide, marketplace, employer_25, employer_50, everyone
-uv run python -m medikids_act.pipeline checks
-uv run python -m medikids_act.pipeline tables
-```
+Each process logs elapsed time and peak resident memory (RSS). Set `MEDIKIDS_MAX_RSS_GB` to have each process poll its own peak RSS once a second and stop if it exceeds the limit. The guard misses compressed memory and does not sum memory across processes.
 
-Outputs go to `$MEDIKIDS_RESULTS`, or to `results/`, which git ignores.
+The run goes stage by stage, each in its own process, and saves every finished stage as `stage_*.npz`. Run the same command again to continue after a stop. It reuses validated stages with the same name, commit, data file and package versions. `medikids_parents.csv` gives, for the US and each State, the parents who gain Medicaid because their children are covered. Both CSVs and `medikids_run.json` go to `results/` or `$MEDIKIDS_RESULTS`. The run record identifies the code, package versions, certified dataset hash and parameters without a lookback value. It records the signed credit loss of tax units in which nobody newly enrolls as `unassigned_ptc_loss`. Keep these files out of version control.
 
-## Status
+## Tests
 
-Draft first estimate, in review. Open questions and limits are listed in the method note.
+GitHub Actions runs Ruff and pytest with invented households and property tests. The tests include two synthetic households projected from 2024 to 2030 in memory. CI cannot start the national entry point and publishes no analysis artifacts.

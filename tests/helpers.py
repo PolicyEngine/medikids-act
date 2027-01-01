@@ -35,7 +35,7 @@ COVERAGE_VARIABLES = (
 # --- The fixtures describe the households they claim to ----------------------
 
 
-STATE_FUNDED = ("ny_undocumented.parent", "ny_undocumented.child")
+STATE_FUNDED = ("dc_undocumented.parent", "dc_undocumented.child")
 
 
 FOSTER_YOUTH = "ca_foster.adult"
